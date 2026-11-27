@@ -1,0 +1,333 @@
+{
+ "spec": "docs/thesis/D50PH_fusion_ho_spec.md v1",
+ "seeds": {
+  "4200": {
+   "n_annotations": 2100,
+   "decisions": {
+    "trusted": 1904,
+    "low-trust": 196
+   },
+   "rules": {
+    "R0_CLEAN": 1904,
+    "R2_SI_ALONE": 196
+   },
+   "evidence_gate": 0,
+   "d2": {
+    "violated": 0,
+    "moved": 4132,
+    "noneval_transitions": 0,
+    "chain_only_transitions": 614,
+    "pending_windows": 2,
+    "pending_frac": 0.0067,
+    "pending_final_normal": 2,
+    "pending_final_violated": 0
+   },
+   "d2_same_window": {
+    "violated": 3
+   },
+   "d1": {
+    "baseline_ues": 0,
+    "absent_ue_windows": 20,
+    "absent_evaluable": 0
+   },
+   "scale_ms": 1.3126,
+   "inputs": {
+    "n_ho": 7858,
+    "n_unpaired_start": 0,
+    "n_near_T": 7,
+    "n_after_last_T": 20,
+    "serv_reasons": {
+     "primary": 14990,
+     "leaving": 10
+    }
+   }
+  },
+  "4201": {
+   "n_annotations": 2100,
+   "decisions": {
+    "trusted": 1953,
+    "low-trust": 147
+   },
+   "rules": {
+    "R0_CLEAN": 1953,
+    "R2_SI_ALONE": 147
+   },
+   "evidence_gate": 0,
+   "d2": {
+    "violated": 0,
+    "moved": 3794,
+    "noneval_transitions": 0,
+    "chain_only_transitions": 565,
+    "pending_windows": 2,
+    "pending_frac": 0.0067,
+    "pending_final_normal": 2,
+    "pending_final_violated": 0
+   },
+   "d2_same_window": {
+    "violated": 2
+   },
+   "d1": {
+    "baseline_ues": 0,
+    "absent_ue_windows": 19,
+    "absent_evaluable": 0
+   },
+   "scale_ms": 1.3223,
+   "inputs": {
+    "n_ho": 7345,
+    "n_unpaired_start": 0,
+    "n_near_T": 5,
+    "n_after_last_T": 25,
+    "serv_reasons": {
+     "primary": 14986,
+     "leaving": 14
+    }
+   }
+  },
+  "4202": {
+   "n_annotations": 2100,
+   "decisions": {
+    "trusted": 1979,
+    "low-trust": 121
+   },
+   "rules": {
+    "R0_CLEAN": 1979,
+    "R2_SI_ALONE": 121
+   },
+   "evidence_gate": 0,
+   "d2": {
+    "violated": 0,
+    "moved": 4259,
+    "noneval_transitions": 0,
+    "chain_only_transitions": 639,
+    "pending_windows": 5,
+    "pending_frac": 0.0167,
+    "pending_final_normal": 5,
+    "pending_final_violated": 0
+   },
+   "d2_same_window": {
+    "violated": 5
+   },
+   "d1": {
+    "baseline_ues": 1,
+    "absent_ue_windows": 7,
+    "absent_evaluable": 0
+   },
+   "scale_ms": 1.2787,
+   "inputs": {
+    "n_ho": 7895,
+    "n_unpaired_start": 0,
+    "n_near_T": 17,
+    "n_after_last_T": 23,
+    "serv_reasons": {
+     "primary": 14989,
+     "leaving": 11
+    }
+   }
+  },
+  "4203": {
+   "n_annotations": 2100,
+   "decisions": {
+    "trusted": 1976,
+    "low-trust": 124
+   },
+   "rules": {
+    "R0_CLEAN": 1976,
+    "R2_SI_ALONE": 124
+   },
+   "evidence_gate": 0,
+   "d2": {
+    "violated": 0,
+    "moved": 3491,
+    "noneval_transitions": 0,
+    "chain_only_transitions": 520,
+    "pending_windows": 2,
+    "pending_frac": 0.0067,
+    "pending_final_normal": 2,
+    "pending_final_violated": 0
+   },
+   "d2_same_window": {
+    "violated": 2
+   },
+   "d1": {
+    "baseline_ues": 1,
+    "absent_ue_windows": 3,
+    "absent_evaluable": 0
+   },
+   "scale_ms": 1.3766,
+   "inputs": {
+    "n_ho": 6521,
+    "n_unpaired_start": 0,
+    "n_near_T": 6,
+    "n_after_last_T": 19,
+    "serv_reasons": {
+     "primary": 14988,
+     "leaving": 12
+    }
+   }
+  },
+  "4204": {
+   "n_annotations": 2100,
+   "decisions": {
+    "trusted": 1977,
+    "low-trust": 123
+   },
+   "rules": {
+    "R0_CLEAN": 1977,
+    "R2_SI_ALONE": 123
+   },
+   "evidence_gate": 0,
+   "d2": {
+    "violated": 0,
+    "moved": 3756,
+    "noneval_transitions": 0,
+    "chain_only_transitions": 549,
+    "pending_windows": 4,
+    "pending_frac": 0.0134,
+    "pending_final_normal": 4,
+    "pending_final_violated": 0
+   },
+   "d2_same_window": {
+    "violated": 4
+   },
+   "d1": {
+    "baseline_ues": 1,
+    "absent_ue_windows": 13,
+    "absent_evaluable": 0
+   },
+   "scale_ms": 1.3193,
+   "inputs": {
+    "n_ho": 7115,
+    "n_unpaired_start": 0,
+    "n_near_T": 8,
+    "n_after_last_T": 26,
+    "serv_reasons": {
+     "primary": 14993,
+     "leaving": 7
+    }
+   }
+  },
+  "4205": {
+   "n_annotations": 2100,
+   "decisions": {
+    "trusted": 1893,
+    "low-trust": 207
+   },
+   "rules": {
+    "R0_CLEAN": 1893,
+    "R2_SI_ALONE": 207
+   },
+   "evidence_gate": 0,
+   "d2": {
+    "violated": 0,
+    "moved": 4418,
+    "noneval_transitions": 0,
+    "chain_only_transitions": 723,
+    "pending_windows": 5,
+    "pending_frac": 0.0167,
+    "pending_final_normal": 5,
+    "pending_final_violated": 0
+   },
+   "d2_same_window": {
+    "violated": 5
+   },
+   "d1": {
+    "baseline_ues": 1,
+    "absent_ue_windows": 11,
+    "absent_evaluable": 1
+   },
+   "scale_ms": 1.3173,
+   "inputs": {
+    "n_ho": 8274,
+    "n_unpaired_start": 0,
+    "n_near_T": 10,
+    "n_after_last_T": 28,
+    "serv_reasons": {
+     "primary": 14990,
+     "leaving": 10
+    }
+   }
+  },
+  "4206": {
+   "n_annotations": 2100,
+   "decisions": {
+    "trusted": 1938,
+    "low-trust": 162
+   },
+   "rules": {
+    "R0_CLEAN": 1938,
+    "R2_SI_ALONE": 162
+   },
+   "evidence_gate": 0,
+   "d2": {
+    "violated": 0,
+    "moved": 4662,
+    "noneval_transitions": 0,
+    "chain_only_transitions": 658,
+    "pending_windows": 5,
+    "pending_frac": 0.0167,
+    "pending_final_normal": 5,
+    "pending_final_violated": 0
+   },
+   "d2_same_window": {
+    "violated": 5
+   },
+   "d1": {
+    "baseline_ues": 1,
+    "absent_ue_windows": 10,
+    "absent_evaluable": 0
+   },
+   "scale_ms": 1.2954,
+   "inputs": {
+    "n_ho": 8493,
+    "n_unpaired_start": 0,
+    "n_near_T": 8,
+    "n_after_last_T": 21,
+    "serv_reasons": {
+     "primary": 14992,
+     "leaving": 8
+    }
+   }
+  },
+  "4207": {
+   "n_annotations": 2099,
+   "decisions": {
+    "trusted": 1912,
+    "low-trust": 187
+   },
+   "rules": {
+    "R0_CLEAN": 1912,
+    "R2_SI_ALONE": 187
+   },
+   "evidence_gate": 0,
+   "d2": {
+    "violated": 0,
+    "moved": 4447,
+    "noneval_transitions": 0,
+    "chain_only_transitions": 708,
+    "pending_windows": 5,
+    "pending_frac": 0.0167,
+    "pending_final_normal": 5,
+    "pending_final_violated": 0
+   },
+   "d2_same_window": {
+    "violated": 5
+   },
+   "d1": {
+    "baseline_ues": 1,
+    "absent_ue_windows": 16,
+    "absent_evaluable": 1
+   },
+   "scale_ms": 1.3215,
+   "inputs": {
+    "n_ho": 8230,
+    "n_unpaired_start": 0,
+    "n_near_T": 10,
+    "n_after_last_T": 27,
+    "serv_reasons": {
+     "primary": 14986,
+     "leaving": 14
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,17 @@
+2026-11-27 06:57:56 UTC seed 4200: packaged (work dir kept)
+2026-11-27 06:58:29 UTC seed 4200: N_total PASS, Q-0 exit 0, Q-4 exit 0, P-3 exit 0, P-6 exit 0
+2026-11-27 07:01:57 UTC seed 4201: packaged (work dir kept)
+2026-11-27 07:02:30 UTC seed 4201: N_total PASS, Q-0 exit 0, Q-4 exit 0, P-3 exit 0, P-6 exit 0
+2026-11-27 07:05:52 UTC seed 4202: packaged (work dir kept)
+2026-11-27 07:06:25 UTC seed 4202: N_total PASS, Q-0 exit 0, Q-4 exit 0, P-3 exit 0, P-6 exit 0
+2026-11-27 07:09:56 UTC seed 4203: packaged (work dir kept)
+2026-11-27 07:10:28 UTC seed 4203: N_total PASS, Q-0 exit 0, Q-4 exit 0, P-3 exit 0, P-6 exit 0
+2026-11-27 07:13:55 UTC seed 4204: packaged (work dir kept)
+2026-11-27 07:14:00 UTC seed 4204: N_total PASS, Q-0 exit 0, Q-4 exit 0, P-3 exit 0, P-6 exit n/a
+2026-11-27 07:17:21 UTC seed 4205: packaged (work dir kept)
+2026-11-27 07:17:27 UTC seed 4205: N_total PASS, Q-0 exit 0, Q-4 exit 0, P-3 exit 0, P-6 exit n/a
+2026-11-27 07:20:48 UTC seed 4206: packaged (work dir kept)
+2026-11-27 07:20:54 UTC seed 4206: N_total PASS, Q-0 exit 0, Q-4 exit 0, P-3 exit 0, P-6 exit n/a
+2026-11-27 07:24:17 UTC seed 4207: packaged (work dir kept)
+2026-11-27 07:24:23 UTC seed 4207: N_total PASS, Q-0 exit 0, Q-4 exit 0, P-3 exit 0, P-6 exit n/a
+2026-11-27 07:24:23 UTC acceptance (K4 excepted) 8/8

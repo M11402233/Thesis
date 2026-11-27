@@ -46,8 +46,18 @@ REGISTRY = {
               "aux_dir": os.path.join(ROOT, "ues30_p_r10_seeds"), "aux_fmt": "D30P1_ues30_t300_seed{seed}_aux",
               "results": os.path.join(ROOT, "results", "d30p1"), "max_window": 300, "percell": True,
              "eff": True},   # r11：延遲 = 有效延遲樣本平均（D30P1_r10_recollection_spec.md §6.1）
+    # D-50PH（主資料，2026-11-23）／D-S12（低密度對照）：r11、FixedTtt 換手；輸入層同 d30p1。
+    # 注意：含換手，percell_source.xapp_windows（單一歸屬視圖）尚未支援一窗多個 mmWave cell，融合層尚不可用。
+    "d50ph": {"dir": os.path.join(ROOT, "ues50_ph_r11_seeds", "analysis"), "pattern": "D50PH_ues50_t300_seed*.txt",
+              "n_known": 50, "ues": None, "raw_dir": os.path.join(ROOT, "ues50_ph_r11_seeds"),
+              "aux_dir": os.path.join(ROOT, "ues50_ph_r11_seeds"), "aux_fmt": "D50PH_ues50_t300_seed{seed}_aux",
+              "results": os.path.join(ROOT, "results", "d50ph"), "max_window": 300, "percell": True, "eff": True},
+    "ds12": {"dir": os.path.join(ROOT, "ues12_ph_r11_seeds", "analysis"), "pattern": "DS12_ues12_t300_seed*.txt",
+             "n_known": 12, "ues": None, "raw_dir": os.path.join(ROOT, "ues12_ph_r11_seeds"),
+             "aux_dir": os.path.join(ROOT, "ues12_ph_r11_seeds"), "aux_fmt": "DS12_ues12_t300_seed{seed}_aux",
+             "results": os.path.join(ROOT, "results", "ds12"), "max_window": 300, "percell": True, "eff": True},
 }
-PHASE2 = ("d30p", "d30p1")          # 第二階段（逐 cell 輸入）資料集
+PHASE2 = ("d30p", "d30p1", "d50ph", "ds12")          # 第二階段（逐 cell 輸入）資料集
 
 NAME = os.environ.get("ZT_DATASET", "dsh")
 if NAME not in REGISTRY:

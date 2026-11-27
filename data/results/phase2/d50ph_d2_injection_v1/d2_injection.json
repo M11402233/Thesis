@@ -1,0 +1,128 @@
+{
+ "design": "run_D2_injection.py — D2 注入瞬移（D-50PH，ho_fusion 規格 v1 之 D2；設計於看過乾淨結果後寫定，須揭露）。\n注入：UE x 於 k−1、k、k+1 之 serving 皆為 A（且 k ≥ 1、k+1 ≤ 299）→ 只把 s(x, k) 改為 C；不加換手事件。\n目標：主 C = (A % 7) + 2（同 run_Hi_experiments.py）；敏感度：其餘 6 個 mmWave cell 全試。\n偵測：窗 k 或 k+1 之 D2 violated（乾淨 D2 違反 = 0 時，等同該 UE 被判 teleport；只重算該 UE）。\n另報：需等下一窗定案者、同窗版本之偵測、附帶誤判（k、k+1 以外之窗新增 teleport）、附近真實換手數之分層。\n",
+ "seeds": {
+  "4200": {
+   "alt_n": 43905,
+   "alt_det": 42590,
+   "alt_collateral_windows": 0,
+   "main_n": 8781,
+   "main_det": 8543,
+   "main_collateral_windows": 0,
+   "main_det_needs_wait": 80,
+   "main_same_det": 8771,
+   "eligible_frac": 0.5893
+  },
+  "4201": {
+   "alt_n": 46165,
+   "alt_det": 44902,
+   "alt_collateral_windows": 0,
+   "main_n": 9233,
+   "main_det": 9017,
+   "main_collateral_windows": 0,
+   "main_det_needs_wait": 75,
+   "main_same_det": 9226,
+   "eligible_frac": 0.6197
+  },
+  "4202": {
+   "alt_n": 42305,
+   "alt_det": 41054,
+   "alt_collateral_windows": 0,
+   "main_n": 8461,
+   "main_det": 8278,
+   "main_collateral_windows": 0,
+   "main_det_needs_wait": 61,
+   "main_same_det": 8449,
+   "eligible_frac": 0.5679
+  },
+  "4203": {
+   "alt_n": 48415,
+   "alt_det": 47269,
+   "alt_collateral_windows": 0,
+   "main_n": 9683,
+   "main_det": 9500,
+   "main_collateral_windows": 0,
+   "main_det_needs_wait": 65,
+   "main_same_det": 9673,
+   "eligible_frac": 0.6499
+  },
+  "4204": {
+   "alt_n": 46440,
+   "alt_det": 45234,
+   "alt_collateral_windows": 0,
+   "main_n": 9288,
+   "main_det": 9068,
+   "main_collateral_windows": 0,
+   "main_det_needs_wait": 73,
+   "main_same_det": 9274,
+   "eligible_frac": 0.6234
+  },
+  "4205": {
+   "alt_n": 41495,
+   "alt_det": 40137,
+   "alt_collateral_windows": 0,
+   "main_n": 8299,
+   "main_det": 8132,
+   "main_collateral_windows": 0,
+   "main_det_needs_wait": 61,
+   "main_same_det": 8295,
+   "eligible_frac": 0.557
+  },
+  "4206": {
+   "alt_n": 39845,
+   "alt_det": 38629,
+   "alt_collateral_windows": 0,
+   "main_n": 7969,
+   "main_det": 7795,
+   "main_collateral_windows": 0,
+   "main_det_needs_wait": 46,
+   "main_same_det": 7962,
+   "eligible_frac": 0.5348
+  },
+  "4207": {
+   "alt_n": 41285,
+   "alt_det": 39989,
+   "alt_collateral_windows": 0,
+   "main_n": 8257,
+   "main_det": 8088,
+   "main_collateral_windows": 0,
+   "main_det_needs_wait": 70,
+   "main_same_det": 8250,
+   "eligible_frac": 0.5542
+  }
+ },
+ "total": {
+  "alt_n": 349855,
+  "alt_det": 339804,
+  "alt_collateral_windows": 0,
+  "main_n": 69971,
+  "main_det": 68421,
+  "main_collateral_windows": 0,
+  "main_det_needs_wait": 531,
+  "main_same_det": 69900,
+  "main_tpr": 0.9778,
+  "alt_tpr": 0.9713,
+  "main_same_tpr": 0.999
+ },
+ "by_nearby_events": {
+  "0": {
+   "n": 42185,
+   "det": 42185,
+   "tpr": 1.0
+  },
+  "1-2": {
+   "n": 18346,
+   "det": 17865,
+   "tpr": 0.9738
+  },
+  "3-5": {
+   "n": 8435,
+   "det": 7573,
+   "tpr": 0.8978
+  },
+  "6+": {
+   "n": 1005,
+   "det": 798,
+   "tpr": 0.794
+  }
+ }
+}
