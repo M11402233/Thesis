@@ -1,0 +1,112 @@
+{
+ "4200": {
+  "n": 8781,
+  "det_now": 8543,
+  "det_short": 8545,
+  "differ": 2,
+  "other_window_differ": 0,
+  "examples": [
+   {
+    "imsi": 3,
+    "k": 217,
+    "now": false,
+    "short": true
+   },
+   {
+    "imsi": 5,
+    "k": 109,
+    "now": false,
+    "short": true
+   }
+  ]
+ },
+ "4201": {
+  "n": 9233,
+  "det_now": 9017,
+  "det_short": 9017,
+  "differ": 0,
+  "other_window_differ": 0,
+  "examples": []
+ },
+ "4202": {
+  "n": 8461,
+  "det_now": 8278,
+  "det_short": 8278,
+  "differ": 0,
+  "other_window_differ": 0,
+  "examples": []
+ },
+ "4203": {
+  "n": 9683,
+  "det_now": 9500,
+  "det_short": 9500,
+  "differ": 0,
+  "other_window_differ": 0,
+  "examples": []
+ },
+ "4204": {
+  "n": 9288,
+  "det_now": 9068,
+  "det_short": 9069,
+  "differ": 1,
+  "other_window_differ": 0,
+  "examples": [
+   {
+    "imsi": 17,
+    "k": 234,
+    "now": false,
+    "short": true
+   }
+  ]
+ },
+ "4205": {
+  "n": 8299,
+  "det_now": 8132,
+  "det_short": 8136,
+  "differ": 4,
+  "other_window_differ": 0,
+  "examples": [
+   {
+    "imsi": 1,
+    "k": 205,
+    "now": false,
+    "short": true
+   },
+   {
+    "imsi": 7,
+    "k": 128,
+    "now": false,
+    "short": true
+   },
+   {
+    "imsi": 22,
+    "k": 4,
+    "now": false,
+    "short": true
+   }
+  ]
+ },
+ "4206": {
+  "n": 7969,
+  "det_now": 7795,
+  "det_short": 7796,
+  "differ": 1,
+  "other_window_differ": 0,
+  "examples": [
+   {
+    "imsi": 11,
+    "k": 262,
+    "now": false,
+    "short": true
+   }
+  ]
+ },
+ "4207": {
+  "n": 8257,
+  "det_now": 8088,
+  "det_short": 8088,
+  "differ": 0,
+  "other_window_differ": 0,
+  "examples": []
+ }
+}
