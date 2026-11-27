@@ -124,7 +124,7 @@ def _find_path(evs, A, B, allowed, rank):
     return None
 
 
-def d2_eval(serv, events, n_win, allowed_fn=None):
+def d2_eval(serv, events, n_win, allowed_fn=None, policy="now"):
     """serv：{k: {imsi: cell | None}}；events：[(t_ns, imsi, src, tgt, w)]（成功換手、已對齊）。
     allowed_fn(k) → (確認集合, 擴充集合)；預設主設定 ({k−1, k}, {k−1, k, k+1})；同窗敏感度傳 lambda k: ({k}, {k})。
     回傳 {k: dict(verdict, pending, final_at, teleports, n_moved, n_noneval, chain_only)}。"""
@@ -152,10 +152,15 @@ def d2_eval(serv, events, n_win, allowed_fn=None):
                 continue
             r["n_moved"] += 1
             evs = [e for e in by_ue[i] if e[4] not in used]
-            path = _find_path(evs, A, B, conf, rank)
-            if path is None and ext != conf:
+            if policy == "short":                      # 規格 §8 另一讀法：§3.2 優先（擴充集合內先找最短）
                 path = _find_path(evs, A, B, ext, rank)
-                r["pending"] = True                    # 需 T_{k+1} 才定案（無論最後找到與否）
+                if ext != conf and (path is None or any(e[3] not in conf for e in path)):
+                    r["pending"] = True
+            else:                                      # 現行（v1 結果）：§3.3 優先
+                path = _find_path(evs, A, B, conf, rank)
+                if path is None and ext != conf:
+                    path = _find_path(evs, A, B, ext, rank)
+                    r["pending"] = True                # 需 T_{k+1} 才定案（無論最後找到與否）
             if path is None:
                 r["teleports"].append({"imsi": i, "from": A, "to": B})
                 continue
@@ -247,9 +252,9 @@ def load_seed(aux, max_window=299):
 
 
 # ---------------------------------------------------------------- 融合
-def run_seed(D, scale, base, n_win=300):
+def run_seed(D, scale, base, n_win=300, d2_policy="now"):
     import zt_kpm_xapp as X
-    d2 = d2_eval(D["serv"], D["events"], n_win)
+    d2 = d2_eval(D["serv"], D["events"], n_win, policy=d2_policy)
     d2_same = d2_eval(D["serv"], D["events"], n_win, allowed_fn=lambda k: ({k}, {k}))
     runs, binds, _ = d1_track(D["serv"], D["mmrx"], n_win)
     ann, ci_run = [], 0

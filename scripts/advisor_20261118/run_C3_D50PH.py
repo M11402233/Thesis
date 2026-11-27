@@ -202,6 +202,7 @@ def agg(by):
     allv = [x for l in by.values() for x in l]; per = {s: float(np.mean(l)) for s, l in by.items() if l}
     return {"mean": float(np.mean(allv)) if allv else None, "median": float(np.median(allv)) if allv else None, "n": len(allv),
             "seed_min": min(per.values()) if per else None, "seed_max": max(per.values()) if per else None}
+PER_SEED = {}
 res = {}
 for meth in METHODS:
     res[meth] = {}
@@ -211,11 +212,12 @@ for meth in METHODS:
             res[meth]["ARL0_test"] = n / a if a else None
         else:
             res[meth][k] = agg(by)
+            PER_SEED.setdefault(meth, {})[k] = {s_: [float(x) for x in l] for s_, l in by.items()}   # v1b：只增加輸出
 comparable = {m: (0.005 <= res[m]["clean_fpr"]["mean"] <= 0.02) and m not in ("M0_Si_original", "M1_range", "M6_cusum_low", "M6_cusum_up") for m in METHODS}
 gate = {t: all(folds[s]["fit"][t]["balanced_acc"] >= FIT_GATE for s in seeds) for t in ("M7", "M8")}
 json.dump({"spec": "docs/thesis/C3_D50PH_spec.md v1", "checks": {"C3-0": N_SAMPLES, "C3-S": "pass", "C3-K": "pass", "C3-2_fit_gate": gate}, "comparable": comparable,
            "config": {"SEQ": SEQ, "HIDDEN": HIDDEN, "LAYERS": LAYERS, "EPOCHS": EPOCHS, "K_ON": K_ON, "AF": AF, "ARL0": ARL0, "K_CU": K_CU},
-           "folds": folds, "results": res, "elapsed_s": round(time.time() - T0, 1)}, open(OUT, "w"), indent=1)
+           "folds": folds, "results": res, "per_seed_samples": PER_SEED, "elapsed_s": round(time.time() - T0, 1)}, open(OUT, "w"), indent=1)
 print("C3-S ✓  C3-K ✓  C3-2 fit gate:", gate, " comparable:", comparable)
 for meth in METHODS:
     r = res[meth]
