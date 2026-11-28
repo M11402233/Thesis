@@ -3,7 +3,7 @@
 # 任一步失敗即停。CPU：P-core 之第二執行緒 3,5,…,15（隔離核心，逐行程固定）。
 D=$HOME/zt_dev/hf2; O=$D/out; ST=$O/status.txt; PY=$HOME/venvs/drl/bin/python
 export ZT_DATASET=d50ph ZT_DELAY_SOURCE=percell_uemed ZT_FUSION_ORDER=severity ZT_HF_ANCHOR=$HOME/oran-zt-kpm-verification/data/d50ph_r12a_prefix OMP_NUM_THREADS=1
-cd $D/xapps/adversarial || exit 9
+cd $D/xapps/verification/adversarial || exit 9
 [ -e $ST ] && { echo "拒絕覆寫 $ST"; exit 8; }
 pin() {  # $1 = 父行程 pid, $2 = worker 數；父行程結束即返回
   for i in $(seq 120); do kill -0 $1 2>/dev/null || return; [ $(pgrep -P $1 | wc -l) -ge $2 ] && break; sleep 1; done
