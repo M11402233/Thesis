@@ -59,22 +59,27 @@ def raw_seed(s):
     return _RAW[s]
 
 
-def node_and_ref(cells, j):
-    """S_i 之節點值與同儕參照（percell_uemed，zt_kpm_xapp.verify_si 同一定義）：(tgt | None, ref | None)。
-    tgt = 該 cell 有效 UE 延遲之中位數；ref = 其他 mmWave cell 中位數之中位數，同儕 < MIN_PEER → None。"""
+def cell_medians(cells):
+    """{mmWave cell: 有效 UE 延遲之中位數}（無有效值之 cell 不列）。同一窗之全部節點共用。"""
     med = {}
     for c, u in cells.items():
         if c != LTE:
             v = [x for x in u.values() if x is not None]
             if v:
                 med[c] = float(np.median(v))
+    return med
+
+
+def node_and_ref(med, j):
+    """S_i 之節點值與同儕參照（percell_uemed，zt_kpm_xapp.verify_si 同一定義）：(tgt | None, ref | None)。
+    tgt = 該 cell 有效 UE 延遲之中位數；ref = 其他 mmWave cell 中位數之中位數，同儕 < MIN_PEER → None。"""
     peers = [m for c, m in med.items() if c != j]
     return med.get(j), (float(np.median(peers)) if len(peers) >= X.MIN_PEER else None)
 
 
-def plus_fields(cells, j, norm):
+def plus_fields(med, j, norm):
     """T⁺ 之四欄：(自身有值遮罩, 自身延遲水準 l, 殘差有值遮罩, 有號對數殘差 r)。遮罩 0 時該值填 0。"""
-    tgt, ref = node_and_ref(cells, j)
+    tgt, ref = node_and_ref(med, j)
     m_own = tgt is not None and tgt > 0
     m_res = m_own and ref is not None and ref > 0
     m_tr, s_l, s_r = norm
@@ -158,9 +163,10 @@ class SeedData:
         own, res = [], []                                  # T⁺ 正規化：只由訓練 seed（排除本 seed 與測試 seed）
         for t in train:
             for cells in raw_seed(t)["si"].values():
+                med = cell_medians(cells)
                 for c in cells:
                     if c in H.MMW:
-                        tgt, ref = node_and_ref(cells, c)
+                        tgt, ref = node_and_ref(med, c)
                         if tgt is not None and tgt > 0:
                             own.append(tgt)
                             if ref is not None and ref > 0:
@@ -285,6 +291,7 @@ class Episode(B.Episode):
         self.reported = {c: _mean(v) for c, v in mod.items() if c != LTE and _vals(v)}
         self.floor, self.info, self.pending = {}, {}, []
         self._fc = {}
+        self._si, self._plus, self._med = {}, {}, cell_medians(mod)      # 同一窗內之快取（只依本窗上報）
         for j in self.sd.nodes[k] + sorted(view.outside[k]):   # 集合外列照常判定（不計分）
             if j not in view.ann_nodes[k]:                 # 攻擊造成缺列：仍在評估集合，不准入
                 self.final[(k, j)] = ("absent", "absent", "rule")
@@ -306,14 +313,20 @@ class Episode(B.Episode):
             return self._fc[key]
         sd, k, view = self.sd, self.k, self.view
         d1, d1_ev = view.d1_at(k, j, hi_idx)
-        try:
-            X.TAU_S = TS_GRID[si_idx]
-            if j in self.cells:
-                si, z, peer = X.verify_si(self.cells, j, sd.scale)
-            else:
-                si, z, peer = "unavailable", None, None
-        finally:
-            X.TAU_S = TAU_S0
+        got = self._si.get((j, si_idx))                    # S_i 只依本窗上報與 τ_S：同一 (節點, τ_S) 只呼叫一次
+        if got is None:
+            try:
+                X.TAU_S = TS_GRID[si_idx]
+                if j in self.cells:
+                    got = X.verify_si(self.cells, j, sd.scale)
+                else:
+                    got = ("unavailable", None, None)
+            finally:
+                X.TAU_S = TAU_S0
+            self._si[(j, si_idx)] = got
+        si, z, peer = got
+        if j not in self._plus:
+            self._plus[j] = plus_fields(self._med, j, sd.plus_norm)
         own, own_rid, also = X.fuse_detail("conserved", 0, si, "normal", d1, d1_ev, j)
         located = j in view.located[k]
         if j in view.hold[k]:
@@ -322,7 +335,7 @@ class Episode(B.Episode):
             dec, rid = "rejected", "located"
         else:
             dec, rid = own, own_rid
-        inf = {"plus": plus_fields(self.cells, j, sd.plus_norm), "si": si, "z": z, "peer": peer, "ci_pending": located and view.streak[k][j] < X.L_C,
+        inf = {"plus": self._plus[j], "si": si, "z": z, "peer": peer, "ci_pending": located and view.streak[k][j] < X.L_C,
                "d1": d1, "d1_z": (d1_ev or {}).get("z", 0.0) if d1 in ("weak", "strong") else 0.0,
                "rid": rid, "also": also, "own": own, "own_rid": own_rid}
         self._fc[key] = (dec, rid, inf)
