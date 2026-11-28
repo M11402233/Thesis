@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """run_D50PH_v21_compare.py — 防禦規格 v2 §13：v2.1（初始可信歸屬）於刪除攻擊下之評估。開發用（舊 8 seed）。
 - 初始歸屬來自 r12a 短跑之錨點紀錄（data/d50ph_r12a_prefix/seed<s>_on/R12_anchor_events.txt）；短跑之後之失效事件不可得（§13.5 假設）。
-- 攻擊者（同 §11 之三種）依 **v2.1** 之範圍重新挑選目標；攻擊者知道各 UE 之初始歸屬（對防禦端較不利之假設）。
+- 攻擊者依各版本之範圍重新挑選目標。主版本 causal_own 只用受測節點自身可得之歷史；全場資訊（causal、oracle）另列為較強資訊條件（§13.9）。
 - Δ_A ∈ {0, 1}（§13.3）。Δ_A = 0 另做 keepdelay。
 - 同一驅動程式另算 v2（init = {}）之持續攻擊列，須與 d50ph_v2_worstcase 逐項相同（K-drv）。
 檢查：K-v1（v1 乾淨輸出 = d50ph_fusion_v1）；K-reg（init = {} 時 run_seed_v21 = run_seed_v2，乾淨 8 seed 逐位）；
@@ -18,7 +18,10 @@ import run_D50PH_v2_worstcase as WC
 N, MID = A.N, A.MID
 G = {}
 NS = (1, 2, 3, 4)
-STRATS = ("fixed", "causal", "oracle")       # oracle = 具下一秒資訊之參考攻擊者（§11.2 用語）
+STRATS = ("fixed", "causal_own", "causal", "oracle")
+# causal_own：只用受測節點 j 自身可得之歷史（涉及 j 之換手事件；初始歸屬僅於其為 j 時可知）— 主版本（§13.9）
+# causal    ：較強資訊條件（全場換手事件與全場初始歸屬；= §11 之 causal 加初始歸屬）
+# oracle    ：具下一秒資訊之參考攻擊者（全場資訊；§11.2 用語）
 
 
 def cand_causal_v21(ev_x, k, ia):
@@ -31,7 +34,10 @@ def cand_causal_v21(ev_x, k, ia):
     return frozenset({ia}) if ia is not None else V.ALL
 
 
-def scope_v21(strategy, ev, x, k, ia):
+def scope_v21(strategy, ev, x, k, ia, j):
+    if strategy == "causal_own":
+        own = [e for e in ev.get(x, []) if j in (e[1], e[2])]
+        return cand_causal_v21(own, k, ia if ia == j else None)
     if strategy == "causal":
         return cand_causal_v21(ev.get(x, []), k, ia)
     c, cand = W21.attribute_v21(ev.get(x, []), k, ia)
@@ -43,7 +49,7 @@ def choose(strategy, ok, n, ev, k, j, init):
         return None
     if strategy == "fixed":
         return tuple(ok[:n])
-    sc = {x: scope_v21(strategy, ev, x, k, init[x][k] if x in init else None) - {j} for x in ok}
+    sc = {x: scope_v21(strategy, ev, x, k, init[x][k] if x in init else None, j) - {j} for x in ok}
     best, bs = None, -1
     for combo in itertools.combinations(ok, n):
         s = len(frozenset().union(*[sc[x] for x in combo]))
@@ -100,8 +106,8 @@ def task(arg):
                 E, ok, sc, _ = apply(D, j, range(MID, N), st, n, ev, keep, init)
                 if E is not None:
                     WC.record(out[f"persist|{n}|{v}|{st}|{tag}"], run(E, s, init), clean, j, ok, sc)
-                if ver == "v2":
-                    continue                                    # v2 之單窗列已於 d50ph_v2_worstcase
+                if ver == "v2" and st != "causal_own":
+                    continue                                    # v2 之其他單窗列已於 d50ph_v2_worstcase
                 for k in range(N):
                     E, ok, sc, gones = apply(D, j, [k], st, n, ev, keep, init)
                     if E is None:
@@ -181,7 +187,7 @@ def main():
     with mp.get_context("fork").Pool(a.workers) as pool:
         for s, j, o in pool.imap_unordered(task, [(s, j) for s in tests for j in cells]):
             for key, v in o.items():                                       # K-drv
-                if key.endswith("|v2"):
+                if key.endswith("|v2") and "|causal_own|" not in key:
                     theirs = ref[s][str(j)].get(key)
                     if theirs is None or any(v.get(f, 0) != theirs.get(f, 0) for f in set(v) | set(theirs)):
                         raise SystemExit(f"✗ K-drv {s}/{j}/{key}")
