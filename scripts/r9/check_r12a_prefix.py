@@ -215,6 +215,7 @@ for s in range(4200, 4208):
         p = x.split()
         if p and p[0] == "SwitchToMmWave" and p[2] not in ue_first:
             ue_first[p[2]] = p[3]
+    vs_ue = [x for x in init if ue_first.get(x) != init[x][1]]
     t0, w0, w0_cells = window0_lists(os.path.join(o, "R9_enb_uemap.txt"))
     starts = [y.split() for y in stream(os.path.join(o, "EnbHandoverStartStats.txt"))]      # time imsi rnti src tgt
     ends = [y.split() for y in stream(os.path.join(o, "EnbHandoverEndStats.txt"))]          # time imsi rnti tgt
