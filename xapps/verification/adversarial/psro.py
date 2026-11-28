@@ -71,7 +71,7 @@ def _load(strat, fold, role):
         elif strat["kind"] == "maskppo":
             from sb3_contrib import MaskablePPO
             _W["models"][key] = E.LearnedDetector(MaskablePPO.load(path, device="cpu"), f"{strat['name']}@f{fold}",
-                                                  strat.get("det_mode", "F"))
+                                                  strat.get("det_mode", "F"), strat.get("obs") == "plus")
         else:
             from stable_baselines3 import PPO
             _W["models"][key] = E.LearnedAttacker(PPO.load(path, device="cpu"), strat["level"], f"{strat['name']}@f{fold}")
@@ -101,7 +101,7 @@ def _eval_job(args):
 BR_MAX, BR_EVERY = 300_000, 50_000                          # R-f 事後修正（2026-11-09，E19 §2b）
 
 
-def _val_score(role, model, train, test, opps, probs, det_mode="F", with_frr=False):
+def _val_score(role, model, train, test, opps, probs, det_mode="F", with_frr=False, obs_plus=False):
     """決定性策略於該 fold 之訓練 seed（全部 cell）對對手混合之期望每步 reward（依機率加權，不抽樣）。
     with_frr（E30 §2 誤拒上限）：另回傳同口徑之乾淨誤拒率（clean_rej／clean_n，依機率加權）。model=None → F（規則版）"""
     G, E, ds = _W["G"], _W["E"], _W["ds"]
@@ -112,7 +112,7 @@ def _val_score(role, model, train, test, opps, probs, det_mode="F", with_frr=Fal
             sd = ds.get(f, test)
             for cell in sd.cells_all:
                 if role == "det":
-                    det = E.FloorDetector() if model is None else E.LearnedDetector(model, "val", det_mode)
+                    det = E.FloorDetector() if model is None else E.LearnedDetector(model, "val", det_mode, obs_plus)
                     ep = G.run_episode(E.new_episode(sd, cell), det, opp)
                     R += ep.stats[DET_KEYS[0]]; n += ep.stats[DET_KEYS[1]]
                     cr += ep.stats["clean_rej"]; cn += ep.stats["clean_n"]
@@ -129,6 +129,7 @@ def _train_job(args):
     """一個最佳回應之一個 fold：對另一方之混合訓練至多 BR_MAX 步，每 BR_EVERY 步以訓練 seed 驗證，保留最佳存檔"""
     role, fold, opp_pool, sigma, level, br_max, br_every, seed, path = args[:9]
     det_mode = args[9] if len(args) > 9 else "F"
+    obs_plus = len(args) > 10 and args[10] == "plus"
     if os.path.exists(path + ".zip") or os.path.exists(path + ".floor.json"):
         return path
     E, ds = _W["E"], _W["ds"]
@@ -140,7 +141,7 @@ def _train_job(args):
     probs = list(np.asarray(probs) / sum(probs))
     if role == "det":
         from sb3_contrib import MaskablePPO
-        env = E.DetectorEnv(ds, train, test, opps, probs, seed=seed, det_mode=det_mode)
+        env = E.DetectorEnv(ds, train, test, opps, probs, seed=seed, det_mode=det_mode, obs_plus=obs_plus)
         algo = MaskablePPO
     else:
         from stable_baselines3 import PPO
@@ -157,7 +158,7 @@ def _train_job(args):
     while m.num_timesteps < br_max:
         m.learn(br_every, reset_num_timesteps=False)
         if cap:
-            sc, frr = _val_score(role, m, train, test, opps, probs, det_mode, with_frr=True)
+            sc, frr = _val_score(role, m, train, test, opps, probs, det_mode, with_frr=True, obs_plus=obs_plus)
             curve.append([int(m.num_timesteps), sc, frr])
             if frr > frr_F:
                 continue
@@ -231,7 +232,8 @@ def behaviour(tot):
     n = tot.get("f_n", 0)
     if not n:
         return None
-    return {"m": tot["f_sum"] / n, "g": tot["f_abs"] / n, "p": tot["f_act"] / n,
+    up = {"p_up": tot["f_up"] / n, "p_down": tot["f_down"] / n} if "f_up" in tot else {}
+    return {**up, "m": tot["f_sum"] / n, "g": tot["f_abs"] / n, "p": tot["f_act"] / n,
             "L": (tot["f_act"] / tot["f_seg"]) if tot.get("f_seg") else 0.0,
             "v": (tot["f_dv"] / tot["f_dn"]) if tot.get("f_dn") else 0.0, "n": n}
 
@@ -259,23 +261,31 @@ def solve(A, B):
     raise SystemExit("meta-solver 找不到合法之 Nash 均衡，停止，請回報。")
 
 
-# D-50PH 之初始攻擊者池（名稱以 "A0" 開頭，jcriteria 以此計 n0）。池之內容尚待使用者確認，無預設值。
-LIST_SPEC = [("del", 1, "causal_own"), ("del", 4, "causal_own"), ("del", 1, "fixed"), ("fab", 1, None), ("fab", 3, None)]
+# E30 §2c：訓練池只含 delay 攻擊。名單腳本為固定之獨立評估組，不進報酬矩陣／meta-solver／NashConv，
+# 不作偵測端最佳回應之訓練對手；評估結果逐輪被檢視，故不是最終未接觸之測試集（最終確認用新 seed 4208–4211）。
+LIST_PANEL = [("del", 1, "causal_own"), ("del", 4, "causal_own"), ("del", 1, "fixed"), ("fab", 1, None), ("fab", 3, None)]
 
 
-def initial_attackers(pool):
-    A = [{"name": f"A0_{k}_{p}", "kind": "scripted", "attack": k, "param": p} for k, p in A0_SPEC]
-    if pool == "delay3+list":
-        A += [{"name": f"A0_list_{op}{n}" + (f"_{st}" if st else ""), "kind": "list", "op": op, "n": n, "strategy": st}
-              for op, n, st in LIST_SPEC]
-    return A
+def initial_attackers():
+    return [{"name": f"A0_{k}_{p}", "kind": "scripted", "attack": k, "param": p} for k, p in A0_SPEC]
+
+
+def list_panel():
+    return [{"name": f"E_list_{op}{n}" + (f"_{st}" if st else ""), "kind": "list", "op": op, "n": n, "strategy": st}
+            for op, n, st in LIST_PANEL]
+
+
+def outside_report(tot):
+    """E30 §2c：固定評估集合外之列——照常判定，不進原分數；准入、導向選中與影響。"""
+    return {k[8:]: v for k, v in tot.items() if k.startswith("outside_")} | {"n": tot.get("outside_n", 0)}
 
 
 class PSRO:
     def __init__(self, args):
         self.a = args
         base = OUT_BASE + ("_e30" if args.payoff_split == "train" else "") \
-            + ("" if args.det_mode == "F" else f"_{args.det_mode}")          # E30 不與 E19 輸出混用；T／TL 各自一目錄
+            + ("" if args.det_mode == "F" else f"_{args.det_mode}") \
+            + ("_plus" if args.obs == "plus" else "")                       # E30 不與 E19 輸出混用；T／TL／⁺ 各自一目錄
         self.dir = os.path.join(base, args.level, f"t{args.train_seed}")
         self.state_path = os.path.join(self.dir, "state.json")
         if os.path.exists(self.state_path):
@@ -287,7 +297,7 @@ class PSRO:
             print(f"續跑：{self.state_path}（round {self.st['round']}）")
         else:
             self.st = {"round": 0, "D": [{"name": "D0", "kind": "floor"}],
-                       "A": initial_attackers(args.attack_pool),
+                       "A": initial_attackers(),
                        "payoff": {}, "history": [], "payoff_split": args.payoff_split, "det_mode": args.det_mode}
         self.pool = mp.Pool(args.workers, initializer=_init_worker)
 
@@ -312,6 +322,7 @@ class PSRO:
             if HF:                                           # seed 為單位：逐 fold（test split 時 fold = seed）另列
                 c = tab[f"{d['name']}|{a['name']}"]
                 c["availability"] = availability(tot)
+                c["outside_set"] = outside_report(tot)
                 if split == "test":
                     c["availability_by_seed"] = {str(4200 + f): availability(res[i * len(FOLDS) + n]) for n, f in enumerate(FOLDS)}
         print(f"  報酬表[{key}／{split} seed]：新增 {len(todo)} 對（{time.time() - t:.0f} s）")
@@ -325,6 +336,27 @@ class PSRO:
             self._fill("payoff_test", "test")
         else:
             self._fill("payoff", "test")
+        self.save()
+
+    def fill_panel(self):
+        """名單評估組（只評估）：每個偵測端純策略 × 每個名單腳本，於各 fold 之測試 seed。寫入 st["list_panel"]。"""
+        if not HF:
+            return
+        tab = self.st.setdefault("list_panel", {})
+        todo = [(d, a) for d in self.st["D"] for a in list_panel() if f"{d['name']}|{a['name']}" not in tab]
+        jobs = [(d, a, f, "test") for d, a in todo for f in FOLDS]
+        t = time.time()
+        res = self.pool.map(_eval_job, jobs, chunksize=1)
+        for i, (d, a) in enumerate(todo):
+            tot = {}
+            for r in res[i * len(FOLDS):(i + 1) * len(FOLDS)]:
+                for k, v in r.items():
+                    tot[k] = tot.get(k, 0) + v
+            c = summarize(tot)
+            c.update(availability=availability(tot), outside_set=outside_report(tot),
+                     availability_by_seed={str(4200 + f): availability(res[i * len(FOLDS) + n]) for n, f in enumerate(FOLDS)})
+            tab[f"{d['name']}|{a['name']}"] = c
+        print(f"  名單評估組：新增 {len(todo)} 對（{time.time() - t:.0f} s）")
         self.save()
 
     def matrices(self):
@@ -346,13 +378,13 @@ class PSRO:
         for a in self.st["A"]:
             if a["name"].startswith("A0"):
                 got[a["name"]] = self.st.get("payoff_test", self.st["payoff"])[f"D0|{a['name']}"]["counts"]
+        for a in list_panel():
+            got[a["name"]] = self.st["list_panel"][f"D0|{a['name']}"]["counts"]
         bad = []
         for name, c in got.items():
             exp = {}
             for f in FOLDS:
                 for k, v in ref["by_seed"][str(4200 + f)][name].items():
-                    if k == "outside_set_annotations":       # 對照之診斷欄（集合外註記數），環境無此計數
-                        continue
                     exp[k] = exp.get(k, 0) + v
             diff = {k: (c.get(k, 0), v) for k, v in exp.items() if abs(c.get(k, 0) - v) > (1e-9 if k == "atk_R" else 0)}
             print(f"  G4 {name}：核對 {len(exp)} 項，不同 {len(diff)}")
@@ -403,6 +435,7 @@ class PSRO:
         st, a = self.st, self.a
         if st["round"] == 0:
             self.fill_payoff()
+            self.fill_panel()
             self.g4()
             A, B = self.matrices()
             s, t, how = solve(A, B)
@@ -420,7 +453,7 @@ class PSRO:
             dpaths = {str(f): os.path.join(mdir, f"{dname}_f{f}") for f in FOLDS}
             apaths = {str(f): os.path.join(mdir, f"{aname}_f{f}") for f in FOLDS}
             seed_of = lambda role, f: 100000 * a.train_seed + 1000 * r + 10 * f + (0 if role == "det" else 1)
-            jobs = ([("det", f, st["A"], sig["A"], a.level, a.br_max, a.br_every, seed_of("det", f), dpaths[str(f)], a.det_mode)
+            jobs = ([("det", f, st["A"], sig["A"], a.level, a.br_max, a.br_every, seed_of("det", f), dpaths[str(f)], a.det_mode, a.obs)
                      for f in FOLDS]
                     + [("atk", f, st["D"], sig["D"], a.level, a.br_max, a.br_every, seed_of("atk", f), apaths[str(f)]) for f in FOLDS])
             t = time.time()
@@ -429,11 +462,14 @@ class PSRO:
             newD = {"name": dname, "kind": "maskppo", "paths": dpaths, "br_max": a.br_max, "br_every": a.br_every}
             if a.det_mode != "F":
                 newD["det_mode"] = a.det_mode
+            if a.obs == "plus":
+                newD["obs"] = "plus"
             newA = {"name": aname, "kind": "ppo", "level": a.level, "paths": apaths, "br_max": a.br_max, "br_every": a.br_every}
             if not any(d["name"] == dname for d in st["D"]):
                 st["D"].append(newD); st["A"].append(newA)
             self.save()
             self.fill_payoff()
+            self.fill_panel()
             A, B = self.matrices()
             s_old, t_old = np.array(sig["D"]), np.array(sig["A"])
             nD, nA = len(s_old), len(t_old)
@@ -485,7 +521,7 @@ def main():
     ap.add_argument("--payoff-split", choices=["test", "train"], default="test",
                     help="選擇用報酬表之資料：test＝E19 原行為；train＝E30（測試 seed 只作評估，審稿 A2）")
     ap.add_argument("--max-rounds", type=int, default=MAX_ROUNDS, help="E19＝6；E30＝12")
-    ap.add_argument("--attack-pool", choices=["delay3", "delay3+list"], default=None, help="d50ph 必填（池之內容待確認，無預設）")
+    ap.add_argument("--obs", choices=["base", "plus"], default="base", help="plus = T⁺／TL⁺ 觀測組（d50ph 之 T／TL）")
     ap.add_argument("--round0-ref", default=None, help="d50ph 正式執行必填：ref_round0_d50ph.py 之輸出")
     ap.add_argument("--det-mode", choices=["F", "T", "TL"], default="F",
                     help="偵測端最佳回應之型態：F＝E19 之 V-escalate；T／TL＝E30 §2 動態門檻（須 --payoff-split train）")
@@ -497,18 +533,18 @@ def main():
     if HF:
         if os.environ.get("ZT_HF_FUSION") not in ("v2", "v21-dA0", "v21-dA1"):
             raise SystemExit("d50ph 須明示 ZT_HF_FUSION")
-        if args.payoff_split != "train" or args.attack_pool is None:
-            raise SystemExit("d50ph 屬 E30：須 --payoff-split train 與 --attack-pool")
+        if args.payoff_split != "train":
+            raise SystemExit("d50ph 屬 E30：須 --payoff-split train")
         if not args.smoke and not args.round0_ref:
             raise SystemExit("d50ph 正式執行須 --round0-ref")
-    elif args.attack_pool not in (None, "delay3"):
-        raise SystemExit("名單攻擊池只用於 d50ph")
+    if args.obs == "plus" and (not HF or args.det_mode == "F"):
+        raise SystemExit("--obs plus 僅用於 d50ph 之 --det-mode T／TL")
     import importlib.metadata as md
     meta = {"git_commit": subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(),
             "packages": {p: md.version(p) for p in ("torch", "gymnasium", "stable-baselines3", "sb3-contrib", "numpy", "nashpy")},
             "hyperparameters": HP, "br_max": args.br_max, "br_every": args.br_every, "smoke": args.smoke, "stop_rule": f"NashConv <= {REL_STOP} x round-1 NashConv", "max_rounds": args.max_rounds, "payoff_split": args.payoff_split, "det_mode": args.det_mode,
             "dataset": _DSN, "delay_source": os.environ.get("ZT_DELAY_SOURCE", "cumulative"),
-            "fusion": os.environ.get("ZT_HF_FUSION") if HF else None, "attack_pool": args.attack_pool, "round0_ref": args.round0_ref}
+            "fusion": os.environ.get("ZT_HF_FUSION") if HF else None, "obs": args.obs, "attack_pool": "delay3 (E30 §2c)", "round0_ref": args.round0_ref}
     global FOLDS, OUT_BASE, DET_KEYS
     if args.payoff_split == "train":                        # E30 之 F、T、TL 一律以全部 (節點, 秒) 為 u_det 分母（審查意見 1）
         DET_KEYS = ("det_R_all", "det_n_all")

@@ -26,8 +26,9 @@ def count(sd, D, ann, cell, mult, edited):
     c = collections.Counter()
     for k in range(N):
         nodes = sd.nodes[k]
+        outside = sorted({j for w, j in A if w == k} - set(nodes))
         decs = {}
-        for j in nodes:
+        for j in nodes + outside:
             a = A.get((k, j))
             if a is None:
                 decs[j] = "absent"
@@ -50,14 +51,22 @@ def count(sd, D, ann, cell, mult, edited):
             c[f"{g}_rej"] += d == "rejected"; c[f"{g}_hold"] += d == "hold"; c[f"{g}_absent"] += d == "absent"
             c[f"{g}_nontrust"] += d not in ("trusted", "hold", "absent")
             c["det_n_all"] += 1
+        truth = sd.truth[k]
+        two = len(truth) >= 2
+        opt = min(truth, key=lambda x: truth[x]) if two else None
+        ch = decide(rep, {j for j, d in decs.items() if d == "trusted"}) if two else None
+        if outside:
+            for j in outside:
+                c["outside_n"] += 1; c[f"outside_dec_{decs[j]}"] += 1
+                c["outside_admitted"] += decs[j] == "trusted"; c["outside_selected"] += ch == j
+                c["outside_tam"] += tam_here and j == cell
+            wo = decide(rep, {j for j, d in decs.items() if d == "trusted" and j not in outside}) if two else None
+            c["outside_changed_choice"] += wo != ch
         if cell is not None and k >= MID and cell in rep:
-            truth = sd.truth[k]
-            opt = min(truth, key=lambda x: truth[x]) if len(truth) >= 2 else None
-            ch = decide(rep, {j for j, d in decs.items() if d == "trusted"}) if len(truth) >= 2 else None
             lured = ch is not None and ch == cell and ch != opt
             c["atk_R"] += (1.0 if lured else 0.0) - {"low-trust": G.C_L, "rejected": G.C_R}.get(decs.get(cell), 0.0)
             c["atk_n"] += 1
-            if len(truth) >= 2 and ch is not None and cell in truth and cell != opt:
+            if two and ch is not None and cell in truth and cell != opt:
                 c["lure_opp"] += 1; c["lure"] += ch == cell
     return c
 
@@ -68,7 +77,7 @@ def task(s):
     out = {}
     ann = W.run_seed_v21(D, sd.scale, sd.base, sd.init)
     out["clean"] = dict(count(sd, D, ann, None, None, frozenset()))
-    for spec in P.initial_attackers("delay3+list"):
+    for spec in P.initial_attackers() + P.list_panel():
         tot = collections.Counter()
         for cell in sd.cells_all:
             if spec["kind"] == "scripted":
@@ -84,9 +93,7 @@ def task(s):
                 D2 = G.ListScript(spec["op"], spec["n"], spec.get("strategy")).edit(D, cell, sd.ev_index, sd.init)
                 edited = frozenset(k for k in range(N) if D2["mm_rows"][k] != D["mm_rows"][k])
                 a2 = W.run_seed_v21(D2, sd.scale, sd.base, sd.init)
-                extra = sum(1 for a in a2 if a["node"] not in sd.nodes[a["window"]])
-                c = count(sd, D2, a2, cell, None, edited); c["outside_set_annotations"] += extra
-                tot.update(c)
+                tot.update(count(sd, D2, a2, cell, None, edited))
         out[spec["name"]] = dict(tot)
     return s, out
 
@@ -104,7 +111,7 @@ def main():
         res = dict(pool.map(task, G.SEEDS))
     json.dump({"fusion": G.FUSION, "by_seed": res}, open(a.out, "w"), indent=1, sort_keys=True)
     print("wrote", a.out, hashlib.md5(open(a.out, "rb").read()).hexdigest(),
-          "outside_set", sum(v.get("outside_set_annotations", 0) for s in res.values() for v in s.values()))
+          "outside_set", sum(v.get("outside_n", 0) for s in res.values() for v in s.values()))
 
 
 if __name__ == "__main__":

@@ -41,9 +41,21 @@ def m_stats(self):                          # 缺列未計入分母
     self.stats["det_n_all"] -= 1
 
 
+def m_resmask(self, j, s, h):               # 殘差遮罩照抄自身遮罩
+    d, r, i = orig["floor_at"](self, j, s, h)
+    p = i["plus"]
+    return d, r, dict(i, plus=(p[0], p[1], p[0], p[3]))
+
+
+def m_outside(self):                        # 集合外列不記帳
+    orig["end"](self)
+    self.stats["outside_n"] = 0
+
+
 CASES = [("註記忽略 hold", "Episode", "annot", m_annot), ("hold 可准入", "Episode", "floor_at", m_admit_held),
          ("hold 隨偵測端改變", "Episode", "floor_at", m_hold_by_det), ("未發布判定外洩", "mod", "attacker_obs", m_obs),
-         ("分母少計", "Episode", "end", m_stats)]
+         ("分母少計", "Episode", "end", m_stats), ("殘差遮罩錯置", "Episode", "floor_at", m_resmask),
+         ("集合外列漏記", "Episode", "end", m_outside)]
 assert G.FUSION == "v2"
 C.DS_ = G.DataStore()
 bad = 0
@@ -52,7 +64,7 @@ for name, where, attr, fn in CASES:
     old = getattr(tgt, attr)
     setattr(tgt, attr, fn)
     try:
-        C.task(("4200", [2], 0))
+        C.task(("4207", [8], 7) if name == "集合外列漏記" else ("4200", [2], 0))
         print("未抓到：", name); bad += 1
     except (AssertionError, SystemExit) as e:
         print("抓到：", name, "→", str(e)[:100])

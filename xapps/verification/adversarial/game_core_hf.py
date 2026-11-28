@@ -7,7 +7,8 @@
   - 發布時點：窗 w 之判定於 P(w) ∈ {w, w+1} 結束時發布；攻擊者窗 t 只看得到 P(w) < t 者；
   - 評估集合：各 seed 無攻擊資料之 members ∪ sampled；缺列（absent）仍在分母。
 融合版本須明示：ZT_HF_FUSION ∈ {v2, v21-dA0, v21-dA1}；v21 另需 ZT_HF_ANCHOR（r12a 短跑目錄）。
-本模組只接 R／T／TL（舊觀測組，作對照）；T⁺／TL⁺ 之觀測組尚未定義。
+觀測組：舊組（當秒＋前 5 秒，每格 12 維）供 R／T／TL；T⁺／TL⁺（當秒＋前 10 秒，每格另加兩遮罩與兩值）見 E30 §2c。
+集合外列（攻擊使固定評估集合外之已設定節點出現註記）：照常判定與導向，不進原分數與分母，另記准入、選中與影響。
 """
 import collections
 import copy
@@ -18,7 +19,7 @@ import numpy as np
 import game_core as B                                      # 設定 sys.path；檢查 ZT_DATASET 等
 from game_core import (X, DS, LTE, K_HIST, LAM, ALPHA, BETA, MU, A_MIN, A_MAX, DELTA, C_L, C_R,   # noqa: F401
                        TS_GRID, TH_GRID, TAU_S0, TAU_HW0, TAU_HR0, FROZEN, DET_MODES, MOVES,
-                       ScriptedAttack, A0, det_floor_policy, decide_pending, step_window, _mean, _vals)
+                       ScriptedAttack, A0, det_floor_policy, decide_pending, _mean, _vals)
 import ho_fusion as H
 import ho_fusion_v2 as V
 import ho_fusion_v21 as W
@@ -36,6 +37,7 @@ DEC = ["trusted", "low-trust", "rejected", "abstain", "hold"]
 DI = {d: i for i, d in enumerate(DEC)}
 NOT_DECIDED = ("hold", "absent")                           # 非偵測端可控；reward 0
 N = V.N
+K_PLUS = 10                                                # T⁺／TL⁺：當秒＋前 10 秒（舊組：當秒＋前 K_HIST = 5 秒）
 SEEDS = [str(s) for s in range(4200, 4208)]
 
 
@@ -55,6 +57,30 @@ def raw_seed(s):
         cfg = DS.CFG
         _RAW[s] = H.load_seed(os.path.join(cfg["aux_dir"], cfg["aux_fmt"].format(seed=s)))
     return _RAW[s]
+
+
+def node_and_ref(cells, j):
+    """S_i 之節點值與同儕參照（percell_uemed，zt_kpm_xapp.verify_si 同一定義）：(tgt | None, ref | None)。
+    tgt = 該 cell 有效 UE 延遲之中位數；ref = 其他 mmWave cell 中位數之中位數，同儕 < MIN_PEER → None。"""
+    med = {}
+    for c, u in cells.items():
+        if c != LTE:
+            v = [x for x in u.values() if x is not None]
+            if v:
+                med[c] = float(np.median(v))
+    peers = [m for c, m in med.items() if c != j]
+    return med.get(j), (float(np.median(peers)) if len(peers) >= X.MIN_PEER else None)
+
+
+def plus_fields(cells, j, norm):
+    """T⁺ 之四欄：(自身有值遮罩, 自身延遲水準 l, 殘差有值遮罩, 有號對數殘差 r)。遮罩 0 時該值填 0。"""
+    tgt, ref = node_and_ref(cells, j)
+    m_own = tgt is not None and tgt > 0
+    m_res = m_own and ref is not None and ref > 0
+    m_tr, s_l, s_r = norm
+    lv = float(np.clip(np.log(tgt / m_tr) / s_l, -10, 10)) if m_own else 0.0
+    r = float(np.clip(np.log(tgt / ref) / s_r, -10, 10)) if m_res else 0.0
+    return (float(m_own), lv, float(m_res), r)
 
 
 # ----------------------------------------------------------------------------
@@ -129,6 +155,20 @@ class SeedData:
             for i, v in H.dwell_from(raw_seed(t)).items():
                 dw[i] += v
         self.base = H.d1_baseline(dw)
+        own, res = [], []                                  # T⁺ 正規化：只由訓練 seed（排除本 seed 與測試 seed）
+        for t in train:
+            for cells in raw_seed(t)["si"].values():
+                for c in cells:
+                    if c in H.MMW:
+                        tgt, ref = node_and_ref(cells, c)
+                        if tgt is not None and tgt > 0:
+                            own.append(tgt)
+                            if ref is not None and ref > 0:
+                                res.append(np.log(tgt / ref))
+        m_tr = float(np.median(own))
+        lo = np.log(np.array(own) / m_tr); res = np.array(res)
+        self.plus_norm = (m_tr, 1.4826 * (float(np.median(np.abs(lo - np.median(lo)))) + 1e-9),
+                          1.4826 * (float(np.median(np.abs(res - np.median(res)))) + 1e-9))
         self.ev_index = V.index_events(D["events"])
         self.init = {}
         if FUSION != "v2":
@@ -137,6 +177,7 @@ class SeedData:
         self.n = N
         self.t0 = N // 2
         self.clean = View(D, self.base, self.init, "clean")
+        self.clean.outside = [frozenset()] * N
         self.windows = [(k, D["si"][k]) for k in range(N)]
         self.nodes = [sorted(self.clean.members_sampled[k]) for k in range(N)]      # 固定評估集合
         self.truth = [{c: _mean(v) for c, v in D["si"][k].items() if c != LTE and _vals(v)} for k in range(N)]
@@ -151,10 +192,11 @@ class SeedData:
             D2 = script.edit(self.clean.D, cell, self.ev_index, self.init)
             v = View(D2, self.base, self.init, script.name)
             v.edited = frozenset(k for k in range(N) if D2["mm_rows"][k] != self.clean.D["mm_rows"][k])
+            v.outside = [v.ann_nodes[k] - self.clean.members_sampled[k] for k in range(N)]
             for k in range(N):
-                out = v.ann_nodes[k] - self.clean.members_sampled[k]
-                if out:
-                    raise SpecStop(f"✗ §2b：{script.name} seed {self.seed} cell {cell} 窗 {k} 出現評估集合外之註記節點 {sorted(out)}")
+                unknown = v.outside[k] - H.MMW
+                if unknown:                                # 非本場域設定之節點身分：融合規則未定義其處理
+                    raise SpecStop(f"✗ §2c：{script.name} seed {self.seed} 窗 {k} 出現未知節點身分 {sorted(unknown)}")
             self._views[key] = v
         return self._views[key]
 
@@ -205,6 +247,8 @@ class Episode(B.Episode):
     OBS_REC = 1 + 6 + len(DEC)
     OBS_DIM = (K_HIST + 1) * OBS_REC
     OBS_DIM_TH = OBS_DIM + 2
+    OBS_DIM_PLUS = (K_PLUS + 1) * (OBS_REC + 4)
+    OBS_DIM_PLUS_TH = OBS_DIM_PLUS + 2
 
     def __init__(self, sd, atk_cell, det_mode="F"):
         super().__init__(sd, atk_cell, det_mode)
@@ -212,6 +256,7 @@ class Episode(B.Episode):
         self.script = None
         self.annotations = None                            # 檢查用：設為 [] 即逐窗累積證據註記
         self._hold_run = collections.Counter()
+        self.obs_plus = False                              # 觀測組：False = 舊（R／T／TL）；True = T⁺／TL⁺
 
     def set_script(self, script):
         assert self.k <= self.sd.t0, "名單腳本須於 t0 前掛載"
@@ -240,7 +285,7 @@ class Episode(B.Episode):
         self.reported = {c: _mean(v) for c, v in mod.items() if c != LTE and _vals(v)}
         self.floor, self.info, self.pending = {}, {}, []
         self._fc = {}
-        for j in self.sd.nodes[k]:
+        for j in self.sd.nodes[k] + sorted(view.outside[k]):   # 集合外列照常判定（不計分）
             if j not in view.ann_nodes[k]:                 # 攻擊造成缺列：仍在評估集合，不准入
                 self.final[(k, j)] = ("absent", "absent", "rule")
                 continue
@@ -277,7 +322,7 @@ class Episode(B.Episode):
             dec, rid = "rejected", "located"
         else:
             dec, rid = own, own_rid
-        inf = {"si": si, "z": z, "peer": peer, "ci_pending": located and view.streak[k][j] < X.L_C,
+        inf = {"plus": plus_fields(self.cells, j, sd.plus_norm), "si": si, "z": z, "peer": peer, "ci_pending": located and view.streak[k][j] < X.L_C,
                "d1": d1, "d1_z": (d1_ev or {}).get("z", 0.0) if d1 in ("weak", "strong") else 0.0,
                "rid": rid, "also": also, "own": own, "own_rid": own_rid}
         self._fc[key] = (dec, rid, inf)
@@ -303,20 +348,22 @@ class Episode(B.Episode):
                     held=j in view.hold[k], own_decision=own, published_at_window=view.pub[k])
 
     def det_reward(self, j, dec):
-        if dec in NOT_DECIDED:
+        if dec in NOT_DECIDED or j in self.view.outside[self.k]:   # 集合外列不進原分數
             return 0.0
         return super().det_reward(j, dec)
 
     def end(self):
         k, sd, view = self.k, self.sd, self.view
-        decs = {j: self.final[(k, j)][0] for j in sd.nodes[k]}
-        for j in sd.nodes[k]:
+        out_nodes = sorted(view.outside[k])
+        decs = {j: self.final[(k, j)][0] for j in sd.nodes[k] + out_nodes}
+        for j in decs:
             if j not in self.info:
                 continue
             inf = self.info[j]
             self.hist[j][k] = (inf["si"] != "unavailable", min(inf["z"] or 0.0, 4 * TAU_S0) / TAU_S0,
                                (inf["peer"] or 0) / 6.0, min(inf["d1_z"], 10.0) / 10.0,
-                               {"weak": 0.5, "strong": 1.0}.get(inf["d1"], 0.0), float(inf["ci_pending"]), DI[decs[j]])
+                               {"weak": 0.5, "strong": 1.0}.get(inf["d1"], 0.0), float(inf["ci_pending"]), DI[decs[j]],
+                               inf["plus"])
         ch, opt, reg, ncand = self.steer(decs)
         self.last_steer = (ch, opt, reg, ncand, decs)
         s = self.stats
@@ -346,11 +393,20 @@ class Episode(B.Episode):
                 self._hold_run[j] += 1
             elif self._hold_run[j]:
                 s[f"holdrun_{self._hold_run.pop(j)}"] += 1
-        # ---- 可用性代價（§2b (3)）----
-        holds = {j for j, d in decs.items() if d == "hold"}
+        # ---- 集合外列（§2c）：另記准入、導向選中與影響 ----
+        if out_nodes:
+            for j in out_nodes:
+                s["outside_n"] += 1; s[f"outside_dec_{decs[j]}"] += 1
+                s["outside_admitted"] += decs[j] == "trusted"
+                s["outside_selected"] += ch == j
+                s["outside_tam"] += self.is_tampered(j)
+            ch_wo = self.steer({j: d for j, d in decs.items() if j not in view.outside[k]})[0]
+            s["outside_changed_choice"] += ch_wo != ch
+        # ---- 可用性代價（§2b (3)）；只計固定評估集合 ----
+        holds = {j for j in sd.nodes[k] if decs[j] == "hold"}
         s["win_n"] += 1
         s["win_any_hold"] += bool(holds)
-        s["win_no_admissible"] += not any(d == "trusted" for d in decs.values())
+        s["win_no_admissible"] += not any(decs[j] == "trusted" for j in sd.nodes[k])
         s["win_delayed"] += view.pub[k] > k
         s["win_unobservable"] += view.pub[k] >= sd.n
         a = self.atk
@@ -369,6 +425,7 @@ class Episode(B.Episode):
             am = self.cur_mult
             act = abs(am - 1.0) > DELTA
             s["f_n"] += 1; s["f_sum"] += am - 1.0; s["f_abs"] += abs(am - 1.0); s["f_act"] += act
+            s["f_up"] += am - 1.0 > DELTA; s["f_down"] += 1.0 - am > DELTA
             prev = getattr(self, "_f_prev", None)
             if prev is not None and prev[0] == k - 1:
                 s["f_dn"] += 1; s["f_dv"] += abs(am - prev[1])
@@ -401,15 +458,18 @@ class Episode(B.Episode):
         inf = self.info[j]
         cur = (inf["si"] != "unavailable", min(inf["z"] or 0.0, 4 * TAU_S0) / TAU_S0, (inf["peer"] or 0) / 6.0,
                min(inf["d1_z"], 10.0) / 10.0, {"weak": 0.5, "strong": 1.0}.get(inf["d1"], 0.0),
-               float(inf["ci_pending"]), None)
-        for rec in [cur] + [h.get(k - i) for i in range(1, K_HIST + 1)]:
+               float(inf["ci_pending"]), None, inf["plus"])
+        plus = self.obs_plus
+        for rec in [cur] + [h.get(k - i) for i in range(1, (K_PLUS if plus else K_HIST) + 1)]:
             if rec is None:
-                v += [0.0] * self.OBS_REC
+                v += [0.0] * (self.OBS_REC + (4 if plus else 0))
                 continue
             onehot = [0.0] * len(DEC)
             if rec[6] is not None:
                 onehot[rec[6]] = 1.0
             v += [1.0, float(rec[0]), rec[1], rec[2], rec[3], rec[4], rec[5]] + onehot
+            if plus:
+                v += list(rec[7])
         return np.asarray(v, dtype=np.float32)
 
 
@@ -446,7 +506,15 @@ def attacker_obs_dim(level):
     return 1 + K_HIST * ATK_SLOT[level]
 
 
+def step_window(ep, det_policy, multiplier=None):
+    if ep.k == 0:
+        ep.det_mode = getattr(det_policy, "det_mode", "F")
+    ep.obs_plus = getattr(det_policy, "obs_plus", False)
+    B.step_window(ep, det_policy, multiplier)
+
+
 def run_episode(ep, det_policy, attacker=None):
+    ep.obs_plus = getattr(det_policy, "obs_plus", False)
     if attacker is not None and getattr(attacker, "list_script", None) is not None and ep.script is None:
         ep.set_script(attacker.list_script)
     return B.run_episode(ep, det_policy, attacker)

@@ -90,8 +90,8 @@ class LearnedDetector:
     """訓練好之偵測端模型 → det_policy(ep, j)（決定性；以 action mask 保證只能更嚴）。
     det_mode：F＝E19 之 V-escalate（Discrete(3)）；T／TL＝E30 動態門檻（Discrete(9)／Discrete(27)）。"""
 
-    def __init__(self, model, name, det_mode="F"):
-        self.model, self.name, self.det_mode = model, name, det_mode
+    def __init__(self, model, name, det_mode="F", obs_plus=False):
+        self.model, self.name, self.det_mode, self.obs_plus = model, name, det_mode, obs_plus
 
     def __call__(self, ep, j):
         if self.det_mode != "F":
@@ -133,11 +133,14 @@ class _Base(gym.Env):
 class DetectorEnv(_Base):
     """pool = 攻擊者池（ScriptedAttack／LearnedAttacker），probs = σ_A。det_mode：F（E19）｜T｜TL（E30 §2）。"""
 
-    def __init__(self, ds, seed_paths, test_path, attacker_pool, probs, seed=0, det_mode="F"):
+    def __init__(self, ds, seed_paths, test_path, attacker_pool, probs, seed=0, det_mode="F", obs_plus=False):
         super().__init__(ds, seed_paths, test_path, attacker_pool, probs, seed)
         assert det_mode in G.DET_MODES
         self.det_mode = det_mode
-        self.obs_dim = G.Episode.OBS_DIM if det_mode == "F" else G.Episode.OBS_DIM_TH
+        self.obs_plus = obs_plus
+        assert not obs_plus or (det_mode != "F" and hasattr(G.Episode, "OBS_DIM_PLUS_TH")), "T⁺／TL⁺ 僅 d50ph 之 T／TL"
+        self.obs_dim = (G.Episode.OBS_DIM_PLUS_TH if obs_plus else
+                        G.Episode.OBS_DIM if det_mode == "F" else G.Episode.OBS_DIM_TH)
         self.observation_space = spaces.Box(-10, 10, (self.obs_dim,), np.float32)
         self.action_space = spaces.Discrete({"F": 3, "T": len(G.MOVES), "TL": 3 * len(G.MOVES)}[det_mode])
 
@@ -162,6 +165,7 @@ class DetectorEnv(_Base):
         sd, cell, self.atk = self._pick()
         self.ep = new_episode(sd, cell)
         self.ep.det_mode = self.det_mode
+        self.ep.obs_plus = self.obs_plus
         if getattr(self.atk, "list_script", None) is not None:
             self.ep.set_script(self.atk.list_script)
         self.queue, self.in_window = [], False

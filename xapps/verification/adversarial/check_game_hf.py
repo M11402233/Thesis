@@ -84,6 +84,63 @@ def equal_annotations(sd, cell, atk, tag):
     return ep, len(ref)
 
 
+def check_outside(ep):
+    """§2c：集合外列皆有判定、計入 outside_*、不進原分母與分數。回傳 (筆數, 准入, 選中)。"""
+    n = 0
+    for k in range(N):
+        for j in ep.view.outside[k]:
+            need((k, j) in ep.final, f"§2c：窗 {k} 集合外節點 {j} 未判定")
+            need(j not in ep.sd.nodes[k], "§2c：集合外節點出現在固定集合")
+            n += 1
+    s = ep.stats
+    need(s["outside_n"] == n == sum(v for key, v in s.items() if key.startswith("outside_dec_")), "§2c：集合外計數")
+    return n, s["outside_admitted"], s["outside_selected"]
+
+
+def check_plus(sd, cell, c):
+    """G-5：T⁺ 觀測——舊欄位不變、遮罩逐欄對應、維度；含人工缺值情境。"""
+    for hole in (None, "own", "peers"):
+        ep = G.Episode(sd, cell)
+        ep.det_mode = "T"
+        while ep.k < N:
+            k = ep.k
+            if hole and k >= MID:
+                def mod(k_, w, ues):
+                    for i in ues:
+                        ues[i] = None
+                if hole == "own":
+                    ep.begin(modifier=mod)
+                else:                                      # 只留本節點有值：挖空同儕
+                    full = ep.view.D["si"][k]
+                    ep.view = G.copy.copy(ep.view); D2 = dict(ep.view.D); D2["si"] = dict(D2["si"])
+                    D2["si"][k] = {j: (u if j == cell else {i: None for i in u}) for j, u in full.items()}
+                    ep.view.D = D2
+                    ep.begin()
+            else:
+                ep.begin()
+            for j in ep.pending:
+                if k % 7 and not (hole and j == cell):
+                    continue
+                ep.obs_plus = False; a = ep.det_obs(j)
+                ep.obs_plus = True; b = ep.det_obs(j); ep.obs_plus = False
+                R = ep.OBS_REC
+                need(a.shape == (ep.OBS_DIM,) and b.shape == (ep.OBS_DIM_PLUS,), "G-5：維度")
+                need(np.array_equal(b.reshape(-1, R + 4)[:G.K_HIST + 1, :R].ravel(), a), "G-5：舊欄位改變")
+                vals = {x: [v for v in u.values() if v is not None] for x, u in ep.cells.items() if x != G.LTE}
+                med = {x: np.median(v) for x, v in vals.items() if v}
+                m_own = float(j in med and med[j] > 0)
+                peers = [v for x, v in med.items() if x != j]
+                m_res = float(bool(m_own) and len(peers) >= 2 and np.median(peers) > 0)
+                own, lv, res, r = b[R:R + 4]
+                need(own == m_own and res == m_res, f"G-5：遮罩 窗 {k} 節點 {j}：{(own, res)} ≠ {(m_own, m_res)}")
+                need((own == 1 or lv == 0) and (res == 1 or r == 0), "G-5：遮罩 0 時值非 0")
+                if m_res:
+                    need(abs(r - np.clip(np.log(med[j] / np.median(peers)) / sd.plus_norm[2], -10, 10)) < 1e-5, "G-5：殘差值")
+                c[f"G5_own{int(m_own)}_res{int(m_res)}"] += 1
+            G.decide_pending(ep, FrozenT())
+            ep.end()
+
+
 def no_admit(ep):
     """G-3：hold／located 之 (窗, 節點) 沒有任何一筆最終為 trusted。回傳受檢筆數。"""
     n = 0
@@ -135,6 +192,8 @@ def task(arg):
             ep, n = equal_annotations(sd, cell, sc, "G-2")
             c["G2_records"] += n; c["G2_edited_windows"] += len(ep.view.edited); c["G2_absent"] += ep.stats["tam_absent"] + ep.stats["clean_absent"]
             check_stats(ep); c["G3_checked"] += no_admit(ep)
+            n_o, adm, sel = check_outside(ep)
+            c["G2_outside"] += n_o; c["G2_outside_admitted"] += adm; c["G2_outside_selected"] += sel
         # C-1、G-3、C-7、C-9
         atks = [DELAY[0], LISTS[1]]
         pay = {}
@@ -156,6 +215,7 @@ def task(arg):
                 diff = (pay[(d, a_i)][0] - pay[(0, a_i)][0]) - (pay[(d, a_i)][1] - pay[(0, a_i)][1])
                 need(abs(diff) < 1e-9, f"C-9：{diff}")
                 c["C9_pairs"] += 1
+        check_plus(sd, cell, c)
         # C-8
         for level in E.OBS_LEVELS:
             ep = E.new_episode(sd, cell); ra = RandAtk(5 * cell)
@@ -187,8 +247,10 @@ def gym_smoke(seeds):
     test = seeds[-1]
     train = [s for s in seeds if s != test] or seeds
     out = {}
-    for mode in ("F", "T", "TL"):
-        env = E.DetectorEnv(DS_, train, test, [DELAY[0], LISTS[2]], [0.5, 0.5], seed=1, det_mode=mode)
+    for mode, plus in (("F", False), ("T", False), ("TL", False), ("T", True), ("TL", True)):
+        env = E.DetectorEnv(DS_, train, test, [DELAY[0], LISTS[2]], [0.5, 0.5], seed=1, det_mode=mode, obs_plus=plus)
+        if plus:
+            need(env.observation_space.shape == (G.Episode.OBS_DIM_PLUS_TH,), "G-5：環境維度")
         rng = np.random.default_rng(0)
         for ep_i in range(3):
             obs, info = env.reset(seed=ep_i)
@@ -197,7 +259,7 @@ def gym_smoke(seeds):
                 need(env.observation_space.contains(obs), "obs 超出空間")
                 obs, r, done, _, _ = env.step(int(rng.choice(np.flatnonzero(env.action_masks()))))
                 steps += 1
-            out[f"det_{mode}_{ep_i}"] = dict(steps=steps, attacker=info["attacker"])
+            out[f"det_{mode}{'+' if plus else ''}_{ep_i}"] = dict(steps=steps, attacker=info["attacker"])
     for level in E.OBS_LEVELS:
         env = E.AttackerEnv(DS_, train, test, [E.FloorDetector()], [1.0], level, seed=1)
         env.t0_cache = G.T0Cache()
@@ -228,7 +290,7 @@ def main():
             res["seeds"][s] = c; res["total"].update(c); print("ok", s, c, flush=True)
     res["gym"] = gym_smoke(seeds)
     t = res["total"]
-    vac = [k for k in ("G0_records", "G1_records", "G1_tampered", "G2_records", "G2_edited_windows", "G3_checked", "C1_nodes", "C7_hold", "C8_unpublished_perturbed", "C9_pairs") if not t[k]]
+    vac = [k for k in ("G0_records", "G1_records", "G1_tampered", "G2_records", "G2_edited_windows", "G3_checked", "C1_nodes", "C7_hold", "C8_unpublished_perturbed", "C9_pairs", "G2_outside", "G5_own1_res1", "G5_own0_res0", "G5_own1_res0") if not t[k]]
     res["vacuous"] = vac
     res["all_pass"] = not vac
     json.dump(res, open(a.out, "w"), indent=1, sort_keys=True)
