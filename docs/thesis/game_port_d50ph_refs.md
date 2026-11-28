@@ -28,11 +28,9 @@
 - G-2：名單腳本攻擊下同 G-1。
 - G-3：held／located 之節點，任何偵測端動作皆不能變成准入。
 
-## 4. 需使用者決定（本文件不預設）
+## 4. 發布時點與 hold（2026-11-29 已決定）
 
-1. **發布時點**：v2 之歸屬使用窗 k+1 之事件，held／located 或 D2 待決之窗晚一窗發布（`published_at_window`）。現行攻擊者觀測（`adversarial/env_kpm_game.py` `attacker_obs`）於窗 k 讀得到 k−1 之判定；晚發布者屆時尚未產生。偵測端之證據同樣晚一窗。需定義兩端各自在何時看得到什麼。
-2. **hold 之 reward**：現行 `det_reward`（`game_core.py:293-305`）只有 trusted／low-trust／rejected（abstain 併 low-trust）。hold 之使用結果為不准入、判定為 insufficient；學習者不能解除。它在 u_det 中按 rejected 或按不准入計分，會改變同分母比較之數值。
-3. 融合版本（v2 或 v2.1，及 Δ_A）：待本次比較與凍結。
+見 `E30_coevolution_spec.md` §2b（檢查 C-7～C-9）。尚待：融合版本（v2 或 v2.1，及 Δ_A）於本次比較後凍結。
 
 ## 5. 不需改者
 
