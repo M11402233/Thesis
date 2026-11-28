@@ -26,7 +26,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "residuals"))
 _DSN = os.environ.get("ZT_DATASET")
-PHASE2 = ("d30p", "d30p1")                                    # 第二階段資料集（與 datasets.PHASE2 相同）
+PHASE2 = ("d30p", "d30p1", "d50ph")                           # 第二階段資料集；d50ph 之環境在 game_core_hf.py（本檔之 SeedData 不適用）
 if _DSN not in ("d30",) + PHASE2 or os.environ.get("ZT_FUSION_ORDER") != "severity" or \
         (_DSN in PHASE2) != os.environ.get("ZT_DELAY_SOURCE", "cumulative").startswith("percell"):
     raise SystemExit("E19／E30 環境須在 ZT_FUSION_ORDER=severity 且 ZT_DATASET=d30（累計）或 d30p（ZT_DELAY_SOURCE=percell*）下執行")

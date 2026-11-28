@@ -8,12 +8,17 @@ AttackerEnv：學習者為攻擊者（PPO，連續動作）；一步 = 被攻陷
 
 PSRO 之混合：每個 episode 開始時依混合機率抽一個純策略（Lanctot et al., 2017 之標準作法）。
 """
+import os
+
 import numpy as np
 import gymnasium as gym
 from gymnasium import spaces
 from gymnasium.utils import seeding
 
-import game_core as G
+if os.environ.get("ZT_DATASET") == "d50ph":               # E30 §2b：D-50PH ＋ ho_fusion
+    import game_core_hf as G
+else:
+    import game_core as G
 
 OBS_LEVELS = ("O-full", "O-outcome")
 
@@ -25,6 +30,8 @@ ATK_SLOT = {"O-full": 4 + 4, "O-outcome": 4 + 1}
 
 
 def attacker_obs(ep, level):
+    if hasattr(G, "attacker_obs"):                        # 發布時點／未發布旗標（E30 §2b）
+        return G.attacker_obs(ep, level)
     ref = ep.atk_ref
     v = [ep.a_prev - 1.0]
     log = {r["k"]: r for r in ep.atk_log}
@@ -47,6 +54,8 @@ def attacker_obs(ep, level):
 
 
 def attacker_obs_dim(level):
+    if hasattr(G, "attacker_obs_dim"):
+        return G.attacker_obs_dim(level)
     return 1 + G.K_HIST * ATK_SLOT[level]
 
 
@@ -153,6 +162,8 @@ class DetectorEnv(_Base):
         sd, cell, self.atk = self._pick()
         self.ep = new_episode(sd, cell)
         self.ep.det_mode = self.det_mode
+        if getattr(self.atk, "list_script", None) is not None:
+            self.ep.set_script(self.atk.list_script)
         self.queue, self.in_window = [], False
         self._advance()
         self.j = self.queue[0]
