@@ -39,6 +39,10 @@ N = V.N
 SEEDS = [str(s) for s in range(4200, 4208)]
 
 
+class SpecStop(Exception):
+    """規格檢查不過即停。用一般例外：multiprocessing 之子行程丟 SystemExit 會使行程池不回報而卡住。"""
+
+
 def seed_files():
     return list(SEEDS)
 
@@ -150,7 +154,7 @@ class SeedData:
             for k in range(N):
                 out = v.ann_nodes[k] - self.clean.members_sampled[k]
                 if out:
-                    raise SystemExit(f"✗ §2b：{script.name} seed {self.seed} cell {cell} 窗 {k} 出現評估集合外之註記節點 {sorted(out)}")
+                    raise SpecStop(f"✗ §2b：{script.name} seed {self.seed} cell {cell} 窗 {k} 出現評估集合外之註記節點 {sorted(out)}")
             self._views[key] = v
         return self._views[key]
 

@@ -26,7 +26,11 @@ import numpy as np
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 _DSN = os.environ.get("ZT_DATASET")
 PHASE2 = ("d30p", "d30p1")                                    # 第二階段資料集（與 datasets.PHASE2 相同）
-if _DSN in PHASE2:                                           # 第二階段（E30 §8）：D-30P／D-30P1，G4 對步 4–5 之輸出
+HF = _DSN == "d50ph"                                          # E30 §2b：D-50PH ＋ ho_fusion（game_core_hf）
+if HF:
+    OUT_BASE = os.path.join(ROOT, "data", "results", "d50ph", "drl", "psro_" + os.environ.get("ZT_HF_FUSION", "unset"))
+    SEV = None                                               # Round 0 之對照改為 --round0-ref（ref_round0_d50ph.py 之輸出）
+elif _DSN in PHASE2:                                         # 第二階段（E30 §8）：D-30P／D-30P1，G4 對步 4–5 之輸出
     OUT_BASE = os.path.join(ROOT, "data", "results", _DSN, "drl", "psro")
     SEV = os.path.join(ROOT, "data", "results", _DSN + "_delay_" + os.environ.get("ZT_DELAY_SOURCE", ""))
 else:
@@ -45,8 +49,8 @@ FOLDS = list(range(8))
 def _init_worker():
     import torch
     torch.set_num_threads(1)
-    import game_core as G
     import env_kpm_game as E
+    G = E.G                                                  # d50ph → game_core_hf；其餘 → game_core
     _W.update(G=G, E=E, ds=G.DataStore(), cache=G.T0Cache(maxsize=1024), models={})
 
 
@@ -57,6 +61,8 @@ def _load(strat, fold, role):
         return E.FloorDetector()
     if strat["kind"] == "scripted":
         return G.ScriptedAttack(strat["attack"], strat["param"])
+    if strat["kind"] == "list":
+        return G.ListScript(strat["op"], strat["n"], strat.get("strategy"))
     path = strat["paths"][str(fold)]
     key = (path, role)
     if key not in _W["models"]:
@@ -188,7 +194,8 @@ def summarize(tot):
 def decision_report(tot):
     """審查意見 2：不只看分數，另報 abstain 比例、乾淨資料被擋比例、無法做決策比例（對全部 (節點, 秒)）"""
     g = lambda a, b: (a / b) if b else None
-    cl = {d: tot.get(f"dc_clean_{d}", 0) for d in ("trusted", "low-trust", "rejected", "abstain")}
+    classes = ("trusted", "low-trust", "rejected", "abstain") + (("hold", "absent") if HF else ())
+    cl = {d: tot.get(f"dc_clean_{d}", 0) for d in classes}
     tm = {d: tot.get(f"dc_tam_{d}", 0) for d in cl}
     nc, nt = sum(cl.values()), sum(tm.values())
     nall = nc + nt
@@ -198,6 +205,25 @@ def decision_report(tot):
             "abstain_share_all": g(cl["abstain"] + tm["abstain"], nall),
             "si_unavailable_share_all": g(tot.get("si_unavail", 0), nall),
             "floor": {k[6:]: g(v, nall) for k, v in tot.items() if k.startswith("floor_")}}
+
+
+def availability(tot):
+    """E30 §2b (3)：hold 之可用性代價（可加總累計量導出；分母為 0 → None）"""
+    g = lambda a, b: (tot.get(a, 0) / tot[b]) if tot.get(b) else None
+    nh = tot.get("tam_hold", 0) + tot.get("clean_hold", 0)
+    pair = tot.get("steer_pair_n", 0)
+    return {"hold_rate_clean": g("clean_hold", "clean_n"), "hold_rate_tampered": g("tam_hold", "tam_n"),
+            "absent_rate_clean": g("clean_absent", "clean_n"), "absent_rate_tampered": g("tam_absent", "tam_n"),
+            "hold_indep_clean": tot.get("hold_indep_clean", 0), "hold_indep_tampered": tot.get("hold_indep_tam", 0),
+            "win_any_hold": g("win_any_hold", "win_n"), "win_all_others_hold": g("win_all_others_hold", "win_n"),
+            "win_no_admissible": g("win_no_admissible", "win_n"), "win_delayed": g("win_delayed", "win_n"),
+            "win_unobservable": g("win_unobservable", "win_n"), "ue_sample_hold": g("ue_hold", "ue_n"),
+            "hold_run_lengths": {int(k[8:]): v for k, v in tot.items() if k.startswith("holdrun_")}, "hold_n": nh,
+            "steer_nochoice": g("steer_nochoice", "steer_n"), "steer_nochoice_counterfactual": g("steer_nochoice_cf", "steer_n"),
+            "steer_regret_pair": (tot.get("steer_reg_pair", 0) / pair) if pair else None,
+            "steer_regret_pair_counterfactual": (tot.get("steer_reg_cf_pair", 0) / pair) if pair else None,
+            "steer_pair_n": pair,
+            "tampered_not_admitted_interception": (1 - tot.get("dc_tam_trusted", 0) / tot["tam_n"]) if tot.get("tam_n") else None}
 
 
 def behaviour(tot):
@@ -233,6 +259,18 @@ def solve(A, B):
     raise SystemExit("meta-solver 找不到合法之 Nash 均衡，停止，請回報。")
 
 
+# D-50PH 之初始攻擊者池（名稱以 "A0" 開頭，jcriteria 以此計 n0）。池之內容尚待使用者確認，無預設值。
+LIST_SPEC = [("del", 1, "causal_own"), ("del", 4, "causal_own"), ("del", 1, "fixed"), ("fab", 1, None), ("fab", 3, None)]
+
+
+def initial_attackers(pool):
+    A = [{"name": f"A0_{k}_{p}", "kind": "scripted", "attack": k, "param": p} for k, p in A0_SPEC]
+    if pool == "delay3+list":
+        A += [{"name": f"A0_list_{op}{n}" + (f"_{st}" if st else ""), "kind": "list", "op": op, "n": n, "strategy": st}
+              for op, n, st in LIST_SPEC]
+    return A
+
+
 class PSRO:
     def __init__(self, args):
         self.a = args
@@ -249,7 +287,7 @@ class PSRO:
             print(f"續跑：{self.state_path}（round {self.st['round']}）")
         else:
             self.st = {"round": 0, "D": [{"name": "D0", "kind": "floor"}],
-                       "A": [{"name": f"A0_{k}_{p}", "kind": "scripted", "attack": k, "param": p} for k, p in A0_SPEC],
+                       "A": initial_attackers(args.attack_pool),
                        "payoff": {}, "history": [], "payoff_split": args.payoff_split, "det_mode": args.det_mode}
         self.pool = mp.Pool(args.workers, initializer=_init_worker)
 
@@ -271,6 +309,11 @@ class PSRO:
                 for k, v in r.items():
                     tot[k] = tot.get(k, 0) + v
             tab[f"{d['name']}|{a['name']}"] = summarize(tot)
+            if HF:                                           # seed 為單位：逐 fold（test split 時 fold = seed）另列
+                c = tab[f"{d['name']}|{a['name']}"]
+                c["availability"] = availability(tot)
+                if split == "test":
+                    c["availability_by_seed"] = {str(4200 + f): availability(res[i * len(FOLDS) + n]) for n, f in enumerate(FOLDS)}
         print(f"  報酬表[{key}／{split} seed]：新增 {len(todo)} 對（{time.time() - t:.0f} s）")
 
     def fill_payoff(self):
@@ -290,10 +333,44 @@ class PSRO:
         B = np.array([[P[f"{d['name']}|{a['name']}"]["u_atk"] for a in self.st["A"]] for d in self.st["D"]])
         return A, B
 
+    def g4_hf(self):
+        """Round 0 對照（D-50PH）：D0 × 每個初始攻擊者與乾淨資料之整數計數，須等於 ref_round0_d50ph.py 之獨立計算。"""
+        ref = json.load(open(self.a.round0_ref, encoding="utf-8"))
+        if ref["fusion"] != os.environ["ZT_HF_FUSION"]:
+            raise SystemExit(f"✗ round0 對照之融合版本 {ref['fusion']} ≠ {os.environ['ZT_HF_FUSION']}")
+        clean = {}
+        for r in self.pool.map(_clean_job, FOLDS):
+            for k, v in r.items():
+                clean[k] = clean.get(k, 0) + v
+        got = {"clean": clean}
+        for a in self.st["A"]:
+            if a["name"].startswith("A0"):
+                got[a["name"]] = self.st.get("payoff_test", self.st["payoff"])[f"D0|{a['name']}"]["counts"]
+        bad = []
+        for name, c in got.items():
+            exp = {}
+            for f in FOLDS:
+                for k, v in ref["by_seed"][str(4200 + f)][name].items():
+                    if k == "outside_set_annotations":       # 對照之診斷欄（集合外註記數），環境無此計數
+                        continue
+                    exp[k] = exp.get(k, 0) + v
+            diff = {k: (c.get(k, 0), v) for k, v in exp.items() if abs(c.get(k, 0) - v) > (1e-9 if k == "atk_R" else 0)}
+            print(f"  G4 {name}：核對 {len(exp)} 項，不同 {len(diff)}")
+            if diff or not exp:
+                bad.append((name, dict(list(diff.items())[:5])))
+        if bad:
+            raise SystemExit(f"G4 ✗ {bad}；停止，請回報，勿調參數。")
+        print("G4 ✓ Round 0（D0 × 初始攻擊者、乾淨）之計數等於獨立對照")
+        self.st["G4"] = {"passed": True, "round0_ref": os.path.abspath(self.a.round0_ref)}
+        self.save()
+
     def g4(self):
         if self.a.smoke:
-            print("  （冒煙測試：只有 fold 0，G4 不適用，略過）")
-            return
+            print("  （冒煙測試：只有 fold 0，G4 不適用，略過）" if not (HF and self.a.round0_ref) else "  （冒煙測試：G4 只核對 fold 0）")
+            if not (HF and self.a.round0_ref):
+                return
+        if HF:
+            return self.g4_hf()
         rq3 = json.load(open(os.path.join(SEV, "RQ3_decision_replay.json"), encoding="utf-8"))
         bad = []
         for a in self.st["A"][:3]:
@@ -408,18 +485,30 @@ def main():
     ap.add_argument("--payoff-split", choices=["test", "train"], default="test",
                     help="選擇用報酬表之資料：test＝E19 原行為；train＝E30（測試 seed 只作評估，審稿 A2）")
     ap.add_argument("--max-rounds", type=int, default=MAX_ROUNDS, help="E19＝6；E30＝12")
+    ap.add_argument("--attack-pool", choices=["delay3", "delay3+list"], default=None, help="d50ph 必填（池之內容待確認，無預設）")
+    ap.add_argument("--round0-ref", default=None, help="d50ph 正式執行必填：ref_round0_d50ph.py 之輸出")
     ap.add_argument("--det-mode", choices=["F", "T", "TL"], default="F",
                     help="偵測端最佳回應之型態：F＝E19 之 V-escalate；T／TL＝E30 §2 動態門檻（須 --payoff-split train）")
     args = ap.parse_args()
-    if _DSN not in ("d30",) + PHASE2 or os.environ.get("ZT_FUSION_ORDER") != "severity":
+    if (_DSN not in ("d30",) + PHASE2 and not HF) or os.environ.get("ZT_FUSION_ORDER") != "severity":
         raise SystemExit("須在 ZT_DATASET=d30／d30p 與 ZT_FUSION_ORDER=severity 下執行")
     if args.det_mode != "F" and args.payoff_split != "train":
         raise SystemExit("--det-mode T／TL 屬 E30，須 --payoff-split train")
+    if HF:
+        if os.environ.get("ZT_HF_FUSION") not in ("v2", "v21-dA0", "v21-dA1"):
+            raise SystemExit("d50ph 須明示 ZT_HF_FUSION")
+        if args.payoff_split != "train" or args.attack_pool is None:
+            raise SystemExit("d50ph 屬 E30：須 --payoff-split train 與 --attack-pool")
+        if not args.smoke and not args.round0_ref:
+            raise SystemExit("d50ph 正式執行須 --round0-ref")
+    elif args.attack_pool not in (None, "delay3"):
+        raise SystemExit("名單攻擊池只用於 d50ph")
     import importlib.metadata as md
     meta = {"git_commit": subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(),
             "packages": {p: md.version(p) for p in ("torch", "gymnasium", "stable-baselines3", "sb3-contrib", "numpy", "nashpy")},
             "hyperparameters": HP, "br_max": args.br_max, "br_every": args.br_every, "smoke": args.smoke, "stop_rule": f"NashConv <= {REL_STOP} x round-1 NashConv", "max_rounds": args.max_rounds, "payoff_split": args.payoff_split, "det_mode": args.det_mode,
-            "dataset": _DSN, "delay_source": os.environ.get("ZT_DELAY_SOURCE", "cumulative")}
+            "dataset": _DSN, "delay_source": os.environ.get("ZT_DELAY_SOURCE", "cumulative"),
+            "fusion": os.environ.get("ZT_HF_FUSION") if HF else None, "attack_pool": args.attack_pool, "round0_ref": args.round0_ref}
     global FOLDS, OUT_BASE, DET_KEYS
     if args.payoff_split == "train":                        # E30 之 F、T、TL 一律以全部 (節點, 秒) 為 u_det 分母（審查意見 1）
         DET_KEYS = ("det_R_all", "det_n_all")
