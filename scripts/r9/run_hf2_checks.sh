@@ -6,10 +6,12 @@ export ZT_DATASET=d50ph ZT_DELAY_SOURCE=percell_uemed ZT_FUSION_ORDER=severity Z
 cd $D/xapps/verification/adversarial || exit 9
 [ -e $ST ] && { echo "拒絕覆寫 $ST"; exit 8; }
 pin() {  # $1 = 父行程 pid, $2 = worker 數；父行程結束即返回
+  local i p c
   for i in $(seq 120); do kill -0 $1 2>/dev/null || return; [ $(pgrep -P $1 | wc -l) -ge $2 ] && break; sleep 1; done
   c=3; for p in $(pgrep -P $1 | sort -n); do taskset -a -pc $c $p >/dev/null; c=$((c+2)); done
 }
 step() {  # $1 = 名稱, $2 = worker 數, 其餘 = 指令
+  local n w t p r
   n=$1; w=$2; shift 2; t=$(date +%s)
   taskset -c 3 "$@" > $O/$n.log 2>&1 & p=$!; pin $p $w; wait $p; r=$?
   echo "$n rc=$r secs=$(( $(date +%s) - t )) $(date '+%F %T')" >> $ST
