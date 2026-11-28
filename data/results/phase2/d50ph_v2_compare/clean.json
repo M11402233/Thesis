@@ -1,0 +1,138 @@
+{
+ "4200": {
+  "admit": {
+   "v1|now": 1904,
+   "v1|short": 1904,
+   "v2|now": 1904,
+   "v2|short": 1904
+  },
+  "node_windows": 2100,
+  "v2_delayed_publish": {
+   "now": 14,
+   "short": 161
+  },
+  "v2_why": {
+   "R0_CLEAN": 1904,
+   "R2_SI_ALONE": 196
+  }
+ },
+ "4201": {
+  "admit": {
+   "v1|now": 1953,
+   "v1|short": 1953,
+   "v2|now": 1953,
+   "v2|short": 1953
+  },
+  "node_windows": 2100,
+  "v2_delayed_publish": {
+   "now": 14,
+   "short": 196
+  },
+  "v2_why": {
+   "R0_CLEAN": 1953,
+   "R2_SI_ALONE": 147
+  }
+ },
+ "4202": {
+  "admit": {
+   "v1|now": 1979,
+   "v1|short": 1979,
+   "v2|now": 1979,
+   "v2|short": 1979
+  },
+  "node_windows": 2100,
+  "v2_delayed_publish": {
+   "now": 35,
+   "short": 238
+  },
+  "v2_why": {
+   "R0_CLEAN": 1979,
+   "R2_SI_ALONE": 121
+  }
+ },
+ "4203": {
+  "admit": {
+   "v1|now": 1976,
+   "v1|short": 1976,
+   "v2|now": 1976,
+   "v2|short": 1976
+  },
+  "node_windows": 2100,
+  "v2_delayed_publish": {
+   "now": 14,
+   "short": 133
+  },
+  "v2_why": {
+   "R0_CLEAN": 1976,
+   "R2_SI_ALONE": 124
+  }
+ },
+ "4204": {
+  "admit": {
+   "v1|now": 1977,
+   "v1|short": 1977,
+   "v2|now": 1977,
+   "v2|short": 1977
+  },
+  "node_windows": 2100,
+  "v2_delayed_publish": {
+   "now": 28,
+   "short": 224
+  },
+  "v2_why": {
+   "R0_CLEAN": 1977,
+   "R2_SI_ALONE": 123
+  }
+ },
+ "4205": {
+  "admit": {
+   "v1|now": 1893,
+   "v1|short": 1893,
+   "v2|now": 1893,
+   "v2|short": 1893
+  },
+  "node_windows": 2100,
+  "v2_delayed_publish": {
+   "now": 35,
+   "short": 217
+  },
+  "v2_why": {
+   "R0_CLEAN": 1893,
+   "R2_SI_ALONE": 207
+  }
+ },
+ "4206": {
+  "admit": {
+   "v1|now": 1938,
+   "v1|short": 1938,
+   "v2|now": 1938,
+   "v2|short": 1938
+  },
+  "node_windows": 2100,
+  "v2_delayed_publish": {
+   "now": 35,
+   "short": 203
+  },
+  "v2_why": {
+   "R0_CLEAN": 1938,
+   "R2_SI_ALONE": 162
+  }
+ },
+ "4207": {
+  "admit": {
+   "v1|now": 1912,
+   "v1|short": 1912,
+   "v2|now": 1912,
+   "v2|short": 1912
+  },
+  "node_windows": 2099,
+  "v2_delayed_publish": {
+   "now": 35,
+   "short": 217
+  },
+  "v2_why": {
+   "R0_CLEAN": 1912,
+   "R2_SI_ALONE": 187
+  }
+ }
+}
