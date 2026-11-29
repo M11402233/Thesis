@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""mutate_check_game_hf.py — check_game_hf 之反向測試：逐一植入缺陷，檢查須失敗（seed 4200、cell 2、ZT_HF_FUSION=v2）。"""
+"""mutate_check_game_hf.py — check_game_hf 之反向測試：逐一植入缺陷，檢查須失敗（seed 4200、cell 2；ZT_HF_FUSION 指定之版本）。"""
 import sys
 import numpy as np
 import game_core_hf as G
@@ -56,7 +56,7 @@ CASES = [("註記忽略 hold", "Episode", "annot", m_annot), ("hold 可准入", 
          ("hold 隨偵測端改變", "Episode", "floor_at", m_hold_by_det), ("未發布判定外洩", "mod", "attacker_obs", m_obs),
          ("分母少計", "Episode", "end", m_stats), ("殘差遮罩錯置", "Episode", "floor_at", m_resmask),
          ("集合外列漏記", "Episode", "end", m_outside)]
-assert G.FUSION == "v2"
+assert G.FUSION in ("v2", "v21-dA0", "v21-dA1")
 C.DS_ = G.DataStore()
 bad = 0
 for name, where, attr, fn in CASES:
