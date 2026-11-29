@@ -9,15 +9,18 @@ cd $D/xapps/verification/adversarial || exit 9
 RUN="$PY -u psro.py --level O-full --train-seed 0 --workers 2 --payoff-split train --max-rounds 12 --det-mode TL --obs base --smoke --br-max 20000 --br-every 10000 --round0-ref $R0"
 T=$D/data/results/d50ph/drl/psro_v21-dA0_smoke_e30_TL/O-full/t0
 timeout -s TERM -k 60 7200 $RUN > $D/part1.log 2>&1 & p=$!
-until [ -n "$(ls $T/models/r1/*.zip 2>/dev/null)" ] || ! kill -0 $p 2>/dev/null; do sleep 2; done
+done_zip() { ls $T/models/r1/*.zip 2>/dev/null | grep -v _best_tmp; }   # 只認已完成之最佳回應
+until [ -n "$(done_zip)" ] || ! kill -0 $p 2>/dev/null; do sleep 2; done
 kill -0 $p 2>/dev/null || { echo "✗ 未及中斷即結束"; exit 1; }
-echo "中斷時存檔：$(cd $T/models/r1; ls *.zip *tmp* 2>/dev/null | tr '\n' ' ')"
+sleep 1; kept=$(done_zip); [ -n "$kept" ] || { echo "✗ 無已完成存檔"; exit 1; }
+echo "中斷時 models/r1：$(ls $T/models/r1 | tr '\n' ' ')"; stamp=$(stat -c '%n %Y' $kept)
 kill -TERM $p; wait $p; echo "part1 rc=$?"
 sleep 5
 pgrep -f "br-max 20000" > /dev/null && { echo "✗ 終止後仍有行程"; exit 1; }
 echo "終止後無殘留行程"
 $RUN > $D/part2.log 2>&1 || { echo "✗ 續跑失敗"; exit 1; }
 grep -q "續跑：" $D/part2.log || { echo "✗ 未走續跑路徑"; exit 1; }
+[ "$(stat -c '%n %Y' $kept)" = "$stamp" ] && echo "已完成存檔未重寫" || { echo "✗ 已完成存檔被重寫"; exit 1; }
 $PY -I - $REF $T <<'P'
 import json, sys, glob, os
 def load(d):
