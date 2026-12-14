@@ -99,15 +99,67 @@ def _eval_job(args):
 
 
 BR_MAX, BR_EVERY = 300_000, 50_000                          # R-f 事後修正（2026-11-09，E19 §2b）
+ETA_V2 = 0.05                                               # E30 v2 §V2-1：拉格朗日乘數步長（同 E31 C-TLp／E33 之 η）
+
+
+def split_v2(fold, files):
+    """E30 v2 §V2-2：fold f 之測試 seed = files[f]、驗證 seed = files[(f+1)%8]、訓練 = 其餘 6 個（同 E31）"""
+    test, val = files[fold], files[(fold + 1) % len(files)]
+    return [x for x in files if x not in (test, val)], val, test
+
+
+def lag_env_class(E, G):
+    """E30 v2 §V2-1：偵測端訓練環境 ＋ 兩個可用性限制項（只作用於乾淨決定）：
+    c_nt  = [本決定非 trusted] − [規則版（凍結門檻）同一 (節點, 秒) 非 trusted]
+    c_rej = [本決定 rejected]  − [規則版同一 (節點, 秒) rejected]
+    r′ = r − λ_nt·c_nt − λ_rej·c_rej；λ 每個 rollout 以 λ ← max(0, λ + η·mean(c)) 更新"""
+    class LagDetectorEnv(E.DetectorEnv):
+        def _lag_init(self):
+            self.lam = [0.0, 0.0]; self.c_sum = [0, 0]; self.c_n = 0
+
+        def step(self, action):
+            ep, j = self.ep, self.j
+            tam = ep.is_tampered(j)
+            d0 = ep.floor_at(j, *G.FROZEN)[0]
+            obs, r, done, trunc, info = super().step(action)
+            if not tam:
+                dec = info["decision"]
+                c = (int(dec != "trusted") - int(d0 != "trusted"), int(dec == "rejected") - int(d0 == "rejected"))
+                self.c_sum[0] += c[0]; self.c_sum[1] += c[1]; self.c_n += 1
+                r = r - self.lam[0] * c[0] - self.lam[1] * c[1]
+            return obs, r, done, trunc, info
+    return LagDetectorEnv
+
+
+def lag_callback(env, log):
+    from stable_baselines3.common.callbacks import BaseCallback
+
+    class Lam(BaseCallback):
+        def _on_step(self):
+            return True
+
+        def _on_rollout_end(self):
+            if env.c_n:
+                g = [env.c_sum[i] / env.c_n for i in (0, 1)]
+                env.lam = [max(0.0, env.lam[i] + ETA_V2 * g[i]) for i in (0, 1)]
+                log.append([int(self.model.num_timesteps)] + g + list(env.lam) + [env.c_n])
+            env.c_sum, env.c_n = [0, 0], 0
+    return Lam()
+
+
+def _eligible(frr, ntr, frr_cap, nt_cap, nt_tol):
+    """E30 §2 與 §11（v1.5）之存檔資格：乾淨 rejected 率 ≤ 規則版；給 nt_tol 時另須乾淨不准入率 ≤ 規則版 ＋ nt_tol"""
+    return frr <= frr_cap and (nt_tol is None or ntr <= nt_cap + nt_tol)
 
 
 def _val_score(role, model, train, test, opps, probs, det_mode="F", with_frr=False, obs_plus=False):
     """決定性策略於該 fold 之訓練 seed（全部 cell）對對手混合之期望每步 reward（依機率加權，不抽樣）。
-    with_frr（E30 §2 誤拒上限）：另回傳同口徑之乾淨誤拒率（clean_rej／clean_n，依機率加權）。model=None → F（規則版）"""
+    with_frr（E30 §2 誤拒上限）：另回傳同口徑之乾淨誤拒率（clean_rej／clean_n）與乾淨不准入率（clean_nontrust／clean_n；§11），
+    皆依機率加權。model=None → 規則版 D0"""
     G, E, ds = _W["G"], _W["E"], _W["ds"]
-    total = frr = 0.0
+    total = frr = ntr = 0.0
     for opp, p in zip(opps, probs):
-        R = n = cr = cn = 0.0
+        R = n = cr = cn = cnt = 0.0
         for f in train:
             sd = ds.get(f, test)
             for cell in sd.cells_all:
@@ -115,14 +167,15 @@ def _val_score(role, model, train, test, opps, probs, det_mode="F", with_frr=Fal
                     det = E.FloorDetector() if model is None else E.LearnedDetector(model, "val", det_mode, obs_plus)
                     ep = G.run_episode(E.new_episode(sd, cell), det, opp)
                     R += ep.stats[DET_KEYS[0]]; n += ep.stats[DET_KEYS[1]]
-                    cr += ep.stats["clean_rej"]; cn += ep.stats["clean_n"]
+                    cr += ep.stats["clean_rej"]; cn += ep.stats["clean_n"]; cnt += ep.stats["clean_nontrust"]
                 else:
                     ep = _W["cache"].get(sd, cell, opp, E.new_episode)
                     G.run_episode(ep, opp, E.LearnedAttacker(model, model._zt_level, "val"))
                     R += ep.stats["atk_R"]; n += ep.stats["atk_n"]
         total += p * (R / n if n else 0.0)
         frr += p * (cr / cn if cn else 0.0)
-    return (total, frr) if with_frr else total
+        ntr += p * (cnt / cn if cn else 0.0)
+    return (total, frr, ntr) if with_frr else total
 
 
 def _train_job(args):
@@ -130,18 +183,30 @@ def _train_job(args):
     role, fold, opp_pool, sigma, level, br_max, br_every, seed, path = args[:9]
     det_mode = args[9] if len(args) > 9 else "F"
     obs_plus = len(args) > 10 and args[10] == "plus"
+    nt_tol = args[11] if len(args) > 11 else None           # §11（v1.5）：乾淨不准入上限之容許差；None ＝ 不啟用（v1.4 行為）
+    v2 = len(args) > 12 and bool(args[12])                  # E30 v2：限制項訓練 ＋ 驗證 seed 選模
     if os.path.exists(path + ".zip") or os.path.exists(path + ".floor.json"):
         return path
     E, ds = _W["E"], _W["ds"]
     test = ds.files[fold]
     train = [f for f in ds.files if f != test]
+    if v2:
+        train, val, _ = split_v2(fold, ds.files)
+        sel = [val]                                          # 選模（分數與兩個上限）只看驗證 seed
+    else:
+        sel = train
     opps = [_load(s, fold, "atk" if role == "det" else "det") for s in opp_pool]
     keep = [i for i, p in enumerate(sigma) if p > 0]
     opps, probs = [opps[i] for i in keep], [sigma[i] for i in keep]
     probs = list(np.asarray(probs) / sum(probs))
+    lam_log, cb = [], None
     if role == "det":
         from sb3_contrib import MaskablePPO
-        env = E.DetectorEnv(ds, train, test, opps, probs, seed=seed, det_mode=det_mode, obs_plus=obs_plus)
+        cls = lag_env_class(E, _W["G"]) if v2 else E.DetectorEnv
+        env = cls(ds, train, test, opps, probs, seed=seed, det_mode=det_mode, obs_plus=obs_plus)
+        if v2:
+            env._lag_init()
+            cb = lag_callback(env, lam_log)
         algo = MaskablePPO
     else:
         from stable_baselines3 import PPO
@@ -152,18 +217,18 @@ def _train_job(args):
     m = algo("MlpPolicy", env, seed=seed, verbose=0, device="cpu", **hp)
     m._zt_level = level
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    cap = role == "det" and det_mode != "F"                  # E30 §2：只在乾淨誤拒率 ≤ F 之存檔中選
-    frr_F = _val_score("det", None, train, test, opps, probs, with_frr=True)[1] if cap else None
+    cap = role == "det" and (det_mode != "F" or nt_tol is not None)   # E30 §2：乾淨誤拒率 ≤ 規則版；§11：F 亦適用
+    frr_F, nt_F = _val_score("det", None, sel, test, opps, probs, with_frr=True)[1:] if cap else (None, None)
     curve, best = [], (-np.inf, None)
     while m.num_timesteps < br_max:
-        m.learn(br_every, reset_num_timesteps=False)
+        m.learn(br_every, reset_num_timesteps=False, callback=cb)
         if cap:
-            sc, frr = _val_score(role, m, train, test, opps, probs, det_mode, with_frr=True, obs_plus=obs_plus)
-            curve.append([int(m.num_timesteps), sc, frr])
-            if frr > frr_F:
+            sc, frr, ntr = _val_score(role, m, sel, test, opps, probs, det_mode, with_frr=True, obs_plus=obs_plus)
+            curve.append([int(m.num_timesteps), sc, frr] + ([ntr] if nt_tol is not None else []))
+            if not _eligible(frr, ntr, frr_F, nt_F, nt_tol):
                 continue
         else:
-            sc = _val_score(role, m, train, test, opps, probs)
+            sc = _val_score(role, m, sel, test, opps, probs)
             curve.append([int(m.num_timesteps), sc])
         if sc > best[0]:                                     # 同分取較早者
             best = (sc, int(m.num_timesteps))
@@ -171,9 +236,15 @@ def _train_job(args):
     info = {"role": role, "fold": fold, "seed": seed, "curve": curve, "best_step": best[1], "best_score": best[0],
             "opponents": [s["name"] for s in opp_pool], "sigma": sigma, "det_mode": det_mode if role == "det" else None,
             "frr_cap_F": frr_F}
+    if nt_tol is not None:
+        info.update(nontrust_cap_D0=nt_F, nontrust_tol=nt_tol)
+    if v2:
+        info.update(v2=True, train_seeds=[os.path.basename(x) for x in train], select_seeds=[os.path.basename(x) for x in sel],
+                    lambda_log=lam_log)
     if best[1] is None:                                      # 無合格存檔（僅 cap 時可能）→ F
         assert cap
-        json.dump(dict(info, fallback="F（無存檔之乾淨誤拒率 ≤ F）"), open(path + ".floor.json", "w"), indent=1)
+        json.dump(dict(info, fallback="D0（無存檔之乾淨誤拒率 ≤ 規則版" + ("" if nt_tol is None else "，或乾淨不准入率 ≤ 規則版 ＋ 容許差") + "）"),
+                  open(path + ".floor.json", "w"), indent=1)
     else:
         os.replace(path + "_best_tmp.zip", path + ".zip")
     json.dump(info, open(path + "_curve.json", "w"), indent=1)
@@ -285,20 +356,26 @@ class PSRO:
         self.a = args
         base = OUT_BASE + ("_e30" if args.payoff_split == "train" else "") \
             + ("" if args.det_mode == "F" else f"_{args.det_mode}") \
-            + ("_plus" if args.obs == "plus" else "")                       # E30 不與 E19 輸出混用；T／TL／⁺ 各自一目錄
+            + ("_plus" if args.obs == "plus" else "") \
+            + ("" if args.nontrust_cap is None else "_v15" + ("" if args.nontrust_cap == 0 else f"tol{args.nontrust_cap:g}")) \
+            + ("_v2" if args.v2 else "")
+        # E30 不與 E19 輸出混用；T／TL／⁺ 各自一目錄；§11（v1.5）之輸出與 v1.4 分開
         self.dir = os.path.join(base, args.level, f"t{args.train_seed}")
         self.state_path = os.path.join(self.dir, "state.json")
         if os.path.exists(self.state_path):
             self.st = json.load(open(self.state_path, encoding="utf-8"))
             if self.st.get("payoff_split", "test") != args.payoff_split:
                 raise SystemExit(f"✗ 既有 state 之 payoff_split = {self.st.get('payoff_split', 'test')} ≠ {args.payoff_split}；停止")
+            if bool(self.st.get("v2")) != bool(args.v2):
+                raise SystemExit("✗ 既有 state 之 v2 旗標不同；停止")
             if self.st.get("det_mode", "F") != args.det_mode:
                 raise SystemExit(f"✗ 既有 state 之 det_mode = {self.st.get('det_mode', 'F')} ≠ {args.det_mode}；停止")
             print(f"續跑：{self.state_path}（round {self.st['round']}）")
         else:
             self.st = {"round": 0, "D": [{"name": "D0", "kind": "floor"}],
                        "A": initial_attackers(),
-                       "payoff": {}, "history": [], "payoff_split": args.payoff_split, "det_mode": args.det_mode}
+                       "payoff": {}, "history": [], "payoff_split": args.payoff_split, "det_mode": args.det_mode,
+                       "v2": bool(args.v2)}
         self.pool = mp.Pool(args.workers, initializer=_init_worker)
 
     def save(self):
@@ -453,9 +530,9 @@ class PSRO:
             dpaths = {str(f): os.path.join(mdir, f"{dname}_f{f}") for f in FOLDS}
             apaths = {str(f): os.path.join(mdir, f"{aname}_f{f}") for f in FOLDS}
             seed_of = lambda role, f: 100000 * a.train_seed + 1000 * r + 10 * f + (0 if role == "det" else 1)
-            jobs = ([("det", f, st["A"], sig["A"], a.level, a.br_max, a.br_every, seed_of("det", f), dpaths[str(f)], a.det_mode, a.obs)
+            jobs = ([("det", f, st["A"], sig["A"], a.level, a.br_max, a.br_every, seed_of("det", f), dpaths[str(f)], a.det_mode, a.obs, a.nontrust_cap, a.v2)
                      for f in FOLDS]
-                    + [("atk", f, st["D"], sig["D"], a.level, a.br_max, a.br_every, seed_of("atk", f), apaths[str(f)]) for f in FOLDS])
+                    + [("atk", f, st["D"], sig["D"], a.level, a.br_max, a.br_every, seed_of("atk", f), apaths[str(f)], "F", "base", None, a.v2) for f in FOLDS])
             t = time.time()
             self.pool.map(_train_job, jobs, chunksize=1)
             print(f"Round {r}：最佳回應訓練完成（{time.time() - t:.0f} s）")
@@ -479,20 +556,28 @@ class PSRO:
             gA = max(0.0, float(s_old @ B[:nD, -1] - uA))
             nashconv = gD + gA
             s, t, how = solve(A, B)
+            fb = [f for f in FOLDS if os.path.exists(dpaths[str(f)] + ".floor.json")]
             st["history"].append({"round": r, "gain_det": gD, "gain_atk": gA, "nashconv": nashconv,
-                                  "sigma_prev": sig, "sigma_new": {"D": s.tolist(), "A": t.tolist(), "solver": how}})
+                                  "sigma_prev": sig, "sigma_new": {"D": s.tolist(), "A": t.tolist(), "solver": how},
+                                  "det_fallback_folds": fb, "det_adopted": len(FOLDS) - len(fb)})
             st["sigma"] = {"D": s.tolist(), "A": t.tolist(), "solver": how}
             st["round"] = r + 1
             self.save()
             print(f"Round {r}：NashConv = {nashconv:.4f}（偵測端增益 {gD:.4f}、攻擊者增益 {gA:.4f}）；"
                   f"新 σ_D={np.round(s, 3).tolist()} σ_A={np.round(t, 3).tolist()}")
-            st.setdefault("nashconv_round1", nashconv)
-            thr = REL_STOP * st["nashconv_round1"]
+            ok_round = not a.v2 or len(fb) <= len(FOLDS) // 4     # E30 v2 §V2-3：退回規則版之 fold > 1／4 之輪不算數
+            if ok_round and "nashconv_round1" not in st:     # v2：基準 = 第一個算數輪之 NashConv（記其輪次）
+                st["nashconv_round1"], st["nashconv_ref_round"] = nashconv, r
             if self.a.smoke:                                 # 冒煙測試：固定跑 2 輪以測試學過之對手，不套停止規則
                 if r >= 2:
                     st["stop"] = "smoke: 2 rounds"; self.save(); break
                 continue
-            if st["nashconv_round1"] == 0 or (r > 1 and nashconv <= thr):
+            if not ok_round:
+                print(f"Round {r}：{len(fb)}／{len(FOLDS)} fold 退回規則版 → 本輪不套停止規則")
+                self.save()
+                continue
+            thr = REL_STOP * st["nashconv_round1"]
+            if st["nashconv_round1"] == 0 or (r > st.get("nashconv_ref_round", 1) and nashconv <= thr):
                 st["stop"] = f"NashConv {nashconv:.4f} ≤ {REL_STOP} × 第 1 輪 {st['nashconv_round1']:.4f}（round {r}）"
                 self.save()
                 break
@@ -525,7 +610,15 @@ def main():
     ap.add_argument("--round0-ref", default=None, help="d50ph 正式執行必填：ref_round0_d50ph.py 之輸出")
     ap.add_argument("--det-mode", choices=["F", "T", "TL"], default="F",
                     help="偵測端最佳回應之型態：F＝E19 之 V-escalate；T／TL＝E30 §2 動態門檻（須 --payoff-split train）")
+    ap.add_argument("--nontrust-cap", type=float, default=None,
+                    help="E30 §11（v1.5）：偵測端存檔另須乾淨不准入率 ≤ 規則版 ＋ 此容許差（主設定 0；敏感度 0.02）；只用於 d50ph")
+    ap.add_argument("--v2", action="store_true",
+                    help="E30 v2（E30_v2_spec.md）：偵測端訓練加兩個可用性限制項、選模改用驗證 seed、退回規則版之輪不觸發停止")
     args = ap.parse_args()
+    if args.v2 and (not HF or args.payoff_split != "train" or args.nontrust_cap != 0):
+        raise SystemExit("--v2 須 d50ph、--payoff-split train、--nontrust-cap 0")
+    if args.nontrust_cap is not None and (not HF or args.nontrust_cap < 0):
+        raise SystemExit("--nontrust-cap 只用於 d50ph，且須 ≥ 0")
     if (_DSN not in ("d30",) + PHASE2 and not HF) or os.environ.get("ZT_FUSION_ORDER") != "severity":
         raise SystemExit("須在 ZT_DATASET=d30／d30p 與 ZT_FUSION_ORDER=severity 下執行")
     if args.det_mode != "F" and args.payoff_split != "train":
@@ -544,7 +637,8 @@ def main():
             "packages": {p: md.version(p) for p in ("torch", "gymnasium", "stable-baselines3", "sb3-contrib", "numpy", "nashpy")},
             "hyperparameters": HP, "br_max": args.br_max, "br_every": args.br_every, "smoke": args.smoke, "stop_rule": f"NashConv <= {REL_STOP} x round-1 NashConv", "max_rounds": args.max_rounds, "payoff_split": args.payoff_split, "det_mode": args.det_mode,
             "dataset": _DSN, "delay_source": os.environ.get("ZT_DELAY_SOURCE", "cumulative"),
-            "fusion": os.environ.get("ZT_HF_FUSION") if HF else None, "obs": args.obs, "attack_pool": "delay3 (E30 §2c)", "round0_ref": args.round0_ref}
+            "fusion": os.environ.get("ZT_HF_FUSION") if HF else None, "obs": args.obs, "attack_pool": "delay3 (E30 §2c)", "round0_ref": args.round0_ref,
+            "nontrust_cap_tol": args.nontrust_cap, "v2": args.v2, "eta_v2": ETA_V2 if args.v2 else None}
     global FOLDS, OUT_BASE, DET_KEYS
     if args.payoff_split == "train":                        # E30 之 F、T、TL 一律以全部 (節點, 秒) 為 u_det 分母（審查意見 1）
         DET_KEYS = ("det_R_all", "det_n_all")

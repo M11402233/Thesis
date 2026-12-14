@@ -86,3 +86,7 @@
 - 現行程式（P-now）：§3.3 優先（先只用 {k−1, k}）。另一讀法（P-short）：§3.2 優先（在 {k−1, k, k+1} 中找最短，用到 k+1 即 pending）。
 - 診斷（`diag_d2_priority.py`，乾淨 D-50PH 8 seed，`data/results/phase2/d50ph_d2_priority_diag/`）：衝突轉移每 seed 19–29 筆（共 202 筆）；**兩讀法之 D2 判定於乾淨資料上無任何一窗不同**；pending 窗數 P-now 30、P-short 227。P-now 重算與 `ho_fusion.d2_eval` 逐窗相同。
 - 未檢查：注入攻擊下兩讀法之判定差異（事件被不同轉移使用，可能影響後續轉移）。
+- **狀態（使用者 2026-11-29）**：D2 規則優先序**尚待定案**。「當窗可解釋即結案」（P-now，現行程式）與「優先尋找單次換手」（P-short）兩種讀法，在乾淨資料上的最終判定相同；**攻擊下的判定差異與發布延遲分別比較**，兩者不合併成單一優劣結論。
+  - 已有之攻擊下判定比較（`diag_d2_priority_inj.py`，單一 UE 注入、規則層、未經完整融合；`data/results/phase2/d50ph_d2_priority_diag/d2_priority_injection.json`，8 seed 合計）：69,971 次注入，偵測 P-now 68,421、P-short 68,429，判定不同 8 次。
+  - 發布延遲目前只有乾淨資料（`d50ph_attacks_v11/d2_readings_clean.json`，8 seed 合計）：pending 窗 30 vs 227、pending (窗, 節點) 210 vs 1,589（共 16,799）。攻擊下之發布延遲已於同日量測（單一 UE 瞬移、僅 D2）：`D2_latency_spec.md` §7。
+

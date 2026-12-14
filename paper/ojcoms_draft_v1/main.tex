@@ -1,0 +1,698 @@
+%% Journal draft v1 (2026-12-10). IEEEtran journal template (bare_jrnl.tex V1.4b).
+%% All numbers are copied from thesis_v13.md, whose numbers come from script outputs.
+%% Lines marked [DECISION] or [TBD] need the authors' input before submission.
+\documentclass[journal]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\graphicspath{{figs/}}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{url}
+\hyphenation{op-tical net-works semi-conduc-tor}
+
+\begin{document}
+
+% Title changed 2026-12-13 (user): the framework is the method; the detection-to-decision process is the contribution. C-ZT kept only as the implementation name.
+% Previous title (12-11): "C-ZT: A Zero-Trust Framework for Detecting, Combining and Costing Defenses Against KPM Falsification in Non-Public O-RAN"
+% Earlier titles: "Catching the Falsified Report Is Not Enough: A Decision-Level Evaluation of KPM Verification in Non-Public O-RAN";
+% "Zero-Trust Verification and Admission of KPM Reports in Non-Public O-RAN Using Field-Referenced Consistency Evidence"
+\title{From Detection to Decision: KPM Verification, Defense Composition, and Cost Evaluation in Non-Public O-RAN}
+
+% [DECISION] Author list, memberships and affiliations to be filled in by the authors.
+\author{First~Author,~\IEEEmembership{Student Member,~IEEE,}
+        Second~Author,
+        and~Third~Author,~\IEEEmembership{Member,~IEEE}%
+\thanks{F. Author is with [Department, University, City, Country] (e-mail: [address]).}%
+\thanks{S. Author and T. Author are with [Department, University, City, Country].}%
+\thanks{Manuscript received [date]; revised [date].}}
+
+\markboth{IEEE Open Journal of the Communications Society (draft)}%
+{Author \MakeLowercase{\textit{et al.}}: From Detection to Decision: KPM Verification in Non-Public O-RAN}
+
+\maketitle
+
+\begin{abstract}
+The near-real-time RAN intelligent controller steers traffic using key performance measurement (KPM) reports, which a compromised but authenticated E2 node can falsify within legal ranges. Defending against this raises three questions: which evidence detects the falsification, how rule-based, statistical and learned methods can be combined, and what each admission decision costs. We follow each report from detection to the steering decision through a zero-trust pipeline of four xApps. It checks each report against references the node cannot set alone (a trusted list of connected UEs, same-second peer delay, handover events), fuses the evidence with a rule shield around learned decisions, and records the steering outcome and lost normal reports. In a 50-UE ns-O-RAN non-public network with handovers, the identity and handover checks with last-record localization blocked every tested UE deletion and fabrication while excluding at most 0.11\% of other nodes' normal reports, given trusted attribution records at most one window late. An exhaustively checked rule shield bounded every learned threshold action by the loosest rule. Co-training against reinforcement-learning attackers lowered the held-out lure rate from 20.5\% to 12.4--12.9\%, but neither updated defense met both clean-cost limits on all seeds (learned 0/8, rule 4/8), and the learned policy did not outperform the rule. Detection metrics hide decision effects: our re-implementation of a supervised per-UE detector cut downward-delay lures from 14.8\% to 1.8\% when it excluded flagged cells, more efficiently than our rules, but raised them to 27.6\% when it dropped flagged UE records. The rule verifier needs 7.2--7.7~ms per 1-s window.
+\end{abstract}
+
+\begin{IEEEkeywords}
+O-RAN, E2SM-KPM, zero trust, false data injection, non-public networks, traffic steering, adversarial reinforcement learning.
+\end{IEEEkeywords}
+
+\IEEEpeerreviewmaketitle
+
+%% ===================================================================
+\section{Introduction}
+\IEEEPARstart{T}{he} Near-RT RIC steers traffic, balances load and triggers handovers using KPM reports that E2 nodes send through the E2SM-KPM service model \cite{oran_kpm,oran_e2gap}. The control loop assumes that a node that has authenticated with IKEv2/IPsec and completed E2 Setup reports true values, yet neither step checks the reported numbers \cite{oran_e2gap}. The assumption is weaker in non-public networks (NPNs) such as factories, hospitals and campuses, whose edge nodes are physically reachable; 3GPP requires a physically secure environment for gNB parts that handle keys and user or control data \cite{ts33501}, and remote code execution has been shown on the radio unit of a commercial O-RAN indoor base station \cite{janzen2024}; lateral movement to the distributed unit was not shown, so we use this result only as evidence that NPN edge components can be compromised. A node whose KPM assembly is under attacker control keeps its credentials, follows the E2AP format and reports in-range values. If it reports low delay, the controller may steer traffic to it.
+
+Verifying reports and excluding those that fail raises three questions together. \emph{How to detect:} which evidence exposes an in-range falsification that the node controls? \emph{How to combine:} how can rule checks, statistical tests and learned policies be fused so that no check's verdict is overridden by a more lenient one, and what does each addition do to the decision? \emph{What it costs:} every exclusion also removes information, and a falsified report concerns one cell whereas the steering decision compares all cells. In our weak-attack tests ($\times0.9$--$\times0.7$), excluding exactly the falsified reports made the steering choice worse than not checking on all eight development seeds. Detection accuracy alone therefore cannot tell an operator whether a defense helps.
+
+Zero-trust architecture prescribes continuous re-evaluation of trust \cite{nist80027}, and the O-RAN security requirements ask the Near-RT RIC to check received data, with range checks as one example \cite{oran_srcs}; range checks do not catch in-range falsification. Recent work detects poisoned per-UE KPIs from compromised E2 nodes with supervised sequence models and drops the flagged data \cite{alimohammadi2024,alimohammadi2026}, and Rogue Cell detects falsifying cells with learned cross-cell embeddings and shows what a falsifying cell gains from steering \cite{aizikovich2025}. Each study answers one question in isolation; none follows a report from detection through admission to the controller's choice, or states what exclusion costs the other nodes.
+
+This paper follows each report through that whole process. As the method, we build a zero-trust pipeline of four xApps (Detection, Trust Assessment, Policy Enforcement and Available-resource Evaluation; called C-ZT in our implementation) that checks each report against references the reporting node cannot set alone, fuses the evidence into a per-(node, window) trust state, admits reports to cooperating xApps, and records, in every window, what the admitted view leaves to the controller. The results are organized by the three questions: detection (Q1; Sections~\ref{sec:evidence}, \ref{sec:results-membership}--\ref{sec:results-ho}), combination (Q2; Sections~\ref{sec:fusion}, \ref{sec:learning}, \ref{sec:results-localization}, \ref{sec:results-external}, \ref{sec:results-guarantees}) and cost (Q3; Sections~\ref{sec:results-decision}--\ref{sec:results-guarantees}).
+The goal is neither the single most secure detector nor a framework to be adopted as such. The pipeline is the instrument; the contribution is what following reports from detection to decision reveals. Any detector, including a supervised one, can be placed in the evidence layer and measured on the same windows.
+
+\textbf{Contributions.}
+\begin{enumerate}
+\item \emph{A detection-to-decision evaluation process} (Sections~\ref{sec:model}--\ref{sec:fusion}, \ref{sec:setup}). We instrument the path of each KPM report from verification through four trust states, an evidence-availability gate and per-window admission to a steering decision, and evaluate every defense, including external detectors, in one decision replay. Each comparison fixes its window set by the question it answers and states it; lure rate and other nodes' excluded normal reports are reported throughout, regret and visible PRB share where decision quality is the question, with seeds as the statistical unit.
+\item \emph{KPM verification with field references} (Q1; Sections~\ref{sec:evidence}, \ref{sec:results-membership}--\ref{sec:results-ho}). Comparing UE identity sets with a trusted set of connected UEs (in our evaluation the registered population, which matched every simulated connection list) flagged every tested unregistered insertion, deletion and substitution with no counterexample in 2,400 clean windows, where a count comparison misses every count-preserving substitution. A same-second peer reference detected upward delay drift that a self-reference missed (lift $+0.348$ vs.\ $+0.006$ at 2\%/s). Re-implemented external KPI detectors admitted 46--100\% of reports falsified only in their UE lists, which the identity and handover checks blocked. The process also locates what each reference cannot see: downward delay manipulation for the peer check, and re-listing of a previously served UE for the identity check.
+\item \emph{Defense composition} (Q2; Sections~\ref{sec:fusion}, \ref{sec:results-localization}, \ref{sec:results-guarantees}). A severity-ordered rule hierarchy lets no rule mask a more severe one. Localization turns a field-wide veto, under which 99.9\% of the other nodes' reports changed state, into a per-node decision; a last-record rule blocked the deleting node while excluding 0.11\% of the other nodes' normal reports (held-out), given attribution records at most one window late. A rule shield keeps every learned threshold action at least as severe as the loosest rule in the range, with zero counterexamples over 333,847,917 checked combinations. External detectors placed in the pipeline kept their delay protection and gained the list protection on 8/8 seeds.
+\item \emph{Cost evaluation under fixed and learning attackers} (Q3; Sections~\ref{sec:results-decision}--\ref{sec:results-guarantees}). The static verifier leaves downward lures almost unchanged; direction-aware updates cut the lure rate at 1\%/s drift from 41.9\% to 5.6--6.2\%; and excluding a weakly falsified report can worsen the choice. Updating the defense in an alternating best-response loop with reinforcement-learning attackers lowered the held-out lure rate from 20.5\% to 12.4--12.9\% (15.2--15.6\% against 81.8\% for the static rule with a wider attacker range, exploratory), but neither updated defense met both clean-cost limits on all held-out seeds (learned policy 0/8, updated rule 4/8), and the learned policy showed no advantage over the updated rule. A supervised per-UE detector protected against downward delay attacks more efficiently than our rules when it excluded flagged cells, and worsened the steering choice when it dropped flagged UE records, a harm its detection rate does not reveal. The rule verifier needs 7.2--7.7~ms per 1-s window at the 99th percentile.
+\end{enumerate}
+Allocation from the admitted view is left to future work; the conditions of all results are collected in Section~\ref{sec:validity}.
+
+%% ===================================================================
+\section{Related Work}
+\label{sec:related}
+
+\textbf{O-RAN security and zero trust.} O-RAN's security study for the Near-RT RIC names compromised E2 nodes as a threat and recommends checking received values for validity and range \cite{oran_xapptr}; the corresponding control SEC-CTL-NEAR-RT-17 requires input validity checks \cite{oran_srcs}. Zero-trust work for O-RAN addresses identities and transport \cite{oran_zta}, zero-trust xApps for authentication, intrusion detection and slicing \cite{abdalla2024}, per-session least privilege \cite{hashemeiza2025}, and ML-based risk evaluation of access requests from E2 KPIs \cite{ramezanpour2022}. Hung \emph{et al.} exposed missing xApp access control and E2 signalling threats and validated message legality with state machines \cite{hung2024,hung2025}. Yu \emph{et al.} attest the configuration of radio units with a TPM and Merkle tree, which shows that the configuration was not altered but not that reported values are true \cite{yu2025}. INVARAN found that an xApp did not verify cell ownership, letting a malicious node fabricate measurements for cells it does not control \cite{yang2026}; our membership check concerns a node that owns its cell. None of these works checks whether an authorized node's in-range report agrees with independent observations of the field.
+
+\textbf{Detection of KPM poisoning.} Alimohammadi \emph{et al.} introduced KPI poisoning, which scales the mean and covariance of per-UE KPIs by 1.2--1.5, and detected it with an LSTM \cite{alimohammadi2024}; their multi-layer framework, whose threat model includes compromised E2 nodes, reports attack detection rates of at least 97.9\% across four sequence models for the same amplification factors, offers dropping the flagged data, blocking the source node and reporting to the operator as policy-selected responses (its experiments evaluate dropping), and notes that slow, stealthy poisoning may be missed \cite{alimohammadi2026}. Rogue Cell attacks a traffic-steering xApp through query-based evasion, shows that the falsifying cell obtains a larger share of UEs, and defends with per-cell LSTM autoencoders that concatenate the mean embedding of other cells \cite{aizikovich2025}. Neighbour references also appear outside security: c-ANEMON flags faulty cells that deviate from cells with similar past activity \cite{suarezvarela2025}. Zero-trust link adaptation verifies UE channel feedback against gNB-side evidence before scheduling \cite{barker2027}; it checks UE feedback, not E2 node reports. Neither study measures how the steering choice and the other nodes' admitted reports change after flagged data are removed, and in both the UE count is a model input rather than something checked against a known population. We re-implement both and measure them in our pipeline (Section~\ref{sec:results-external}). Table~\ref{tab:related} summarizes what each line of work checks.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.15}
+\caption{What Related O-RAN Defenses Check}
+\label{tab:related}
+\centering
+\footnotesize
+\begin{tabular}{@{}p{2.0cm}p{2.6cm}p{3.3cm}@{}}
+\toprule
+Work & Object checked & Reference\\
+\midrule
+O-RAN SRCS \cite{oran_srcs} & received values & legal ranges\\
+Hung \emph{et al.} \cite{hung2024,hung2025} & E2 message legality & protocol state machines\\
+Yu \emph{et al.} \cite{yu2025} & RU configuration & TPM attestation\\
+INVARAN \cite{yang2026} & controller logic & inferred program invariants\\
+Alimohammadi \emph{et al.} \cite{alimohammadi2024,alimohammadi2026} & per-UE KPIs & node's own history (LSTM)\\
+Rogue Cell \cite{aizikovich2025} & per-cell KPIs & learned cross-cell embedding\\
+This work & in-range KPM values & trusted connected-UE list, same-second peers, handover events\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Consistency checks in other networks.} Conservation laws were used to detect misbehaving routers in WATCHERS \cite{bradley1998}, and Hughes \emph{et al.} showed that such checks can be defeated when their premises are not verified \cite{hughes2000}. Neighbour-based spatial correlation with robust median/MAD estimates detected insider attackers in wireless sensor networks \cite{liu2007}, and inter-cell comparison of KPIs detects sleeping cells that a cell's own history misses \cite{asghar2017}. Plausibility of movement is used to verify reported positions in vehicular networks \cite{leinmuller2006,vanderheijden2018}. In power grids, injections consistent with the measurement model evade residual-based detection \cite{liu2009,xiao2026}. We build on these concepts and apply them to in-range falsification of E2 KPM reports, with the registered NPN population as a conservation reference, following each check to a steering decision.
+
+\textbf{Adversarial learning for detection.} Policy-space response oracles (PSRO) extend strategy pools by training best responses \cite{lanctot2017}. Eghtesad \emph{et al.} used PSRO with deep RL to compute mixed equilibria between injection attackers and detectors whose reward includes a false-alarm cost \cite{eghtesad2026}, and adversarial multi-agent RL has been applied to false data injection in inverters \cite{chen2024}. We use these methods as components; our learned decisions are bounded below by rules, in the spirit of shielded RL \cite{alshiekh2018}, and compared with simple-rule baselines \cite{arp2022}. Defenses should face attackers that adapt to them \cite{tramer2020,gleave2020}; our learned attackers give lower bounds on attack strength, not worst cases. Seeds are the statistical unit \cite{henderson2018,agarwal2021}.
+
+%% ===================================================================
+\section{System and Threat Model}
+\label{sec:model}
+
+\subsection{Deployment}
+We consider a fixed-topology industrial or campus NPN in which one Near-RT RIC serves several E2 nodes covering adjacent cells. The registered device population, neighbour relations and site boundary are known. The NPN setting is a precondition: the membership check needs a known population and a trusted record of which UEs are connected, and the handover check trusted handover events; the peer check needs comparable nearby cells, which dense public deployments may also have (not evaluated).
+
+\subsection{Attacker}
+The attacker controls the KPM assembly point of one E2 node: measurements have been collected inside the node and are rewritten before E2 encoding. The node keeps its credentials and completes E2 Setup. It can rewrite its UE list and the per-cell delay it reports; it cannot change other nodes' reports or the trusted inputs below. Radio-layer attacks, core-network attacks and E2AP format attacks are out of scope. Unless stated otherwise, the attacker knows only its own history. The learned attackers of Section~\ref{sec:results-adaptive} are the exception: they also saw the previous window's peer median (Section~\ref{sec:attacker}). We call such a node a \emph{KPM-tampering node}; the name describes a capability, and a rejected report does not mean that the node is malicious.
+
+\subsection{Trusted inputs}
+The verifier also uses three inputs that we \emph{assume} are trustworthy: the set of registered UEs that are currently connected; handover start and completion events, assumed to arrive at most one window late; and, for one localization variant, the record of each UE's initial attachment cell. None of these comes from a RAN node that reports KPM. In a deployment the connected set would come from the connection state held by the core network or, in a split gNB, the CU-CP, which terminates RRC. In our evaluation we use the registered population $P$ (the UEs configured in the scenario) as this set. The substitution holds in our scenario because no UE detaches or becomes idle: in every analysed window of all 24 seeds, both the RRC-connected list of the simulated LTE eNB (cell 1, which models EN-DC and is not otherwise used by the verifier) and the union of the mmWave nodes' lists equalled $P$. It does not hold where UEs detach or become idle; there $P$ would overstate the connected set and a legitimate absence would be flagged as a deletion. We did not evaluate that case. Current E2 interfaces do not deliver these inputs to an xApp; the handover events and attachment records are read directly from the simulator output. Our localization results depend on these premises, and we did not implement or verify their delivery.
+
+\subsection{Architecture}
+Fig.~\ref{fig:arch} shows the verification pipeline, which we call C-ZT. It consists of four xApps: Detection computes the evidence; Trust Assessment fuses it into a trust state; Policy Enforcement writes admitted KPM to a shared database; and an available-resource evaluation xApp reads the admitted view each window. Enforcement acts on the inputs of cooperating xApps (for example, a RAN-control xApp), not by blocking E2 traffic, since an xApp cannot block another xApp's subscriptions. In our prototype all four run as modules in one process over trace replay. An OAuth 2.0 layer \cite{rfc6749} is unit-tested but not integrated; it cannot stop a node with a valid token from falsifying its own values.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.82\textwidth]{fig_architecture}
+\caption{C-ZT architecture. KPM reports travel over E2 and are verified (solid arrow; attack injection point). Trusted inputs (dotted) are not delivered by current E2 and are replayed from simulator traces. Grey: proposed; dashed authorization server: unit-tested only.}
+\label{fig:arch}
+\end{figure*}
+
+%% ===================================================================
+\section{Field-Referenced Consistency Evidence}
+\label{sec:evidence}
+
+\subsection{Observation basis}
+In the multi-connectivity architecture of ns-O-RAN, PDCP always terminates at the LTE eNB, so PDCP statistics contain no per-gNB information. We therefore use RLC statistics attributed to the cell where each event occurred. A delay sample is a downlink RLC data PDU reception that delivers at least one new byte, is accepted into the receive buffer and carries a valid timestamp; retransmitted PDUs keep the timestamp of their first transmission. For UE $x$ in cell $j$ and window $t$, $d_{x,j}(t)$ is the mean delay of its valid samples in that window. The cell value $\mathrm{DLY}_j(t)$ is the median of $d_{x,j}(t)$ over UEs with at least one valid sample. The median resists UEs recovering from outages, whose old PDUs carry delays of seconds. A window without valid samples is unknown, never zero. This quantity is not 3GPP's RLC SDU delay \cite{ts28552}. Windows and the indication period are 1~s.
+
+\subsection{Membership conservation ($C$)}
+Let $U(t)$ be the union of the RRC-connected UE lists reported by the mmWave nodes and $R(t)$ the trusted set of connected registered UEs (in our evaluation the registered population $P$; Section~\ref{sec:model}). The check is a Boolean assertion, a safety property in the sense of \cite{lamport1977,alpern1985}:
+\begin{equation}
+C \text{ violated} \iff U(t) \neq R(t),
+\end{equation}
+with $U\setminus R$ the over-reported and $R\setminus U$ the under-reported UEs. We compare identity sets rather than counts. A count comparison is passed by any $k$-for-$k$ substitution, whereas a set comparison flags an unregistered identity. Escalation to \emph{rejected} requires $L_C=2$ consecutive violating windows, which absorbs reconnection transients. By construction, the set comparison does not respond when (i) the deleted UE is simultaneously listed by another mmWave node, as during a handover; (ii) the attacker adds a real UE that is already listed elsewhere; or (iii) only values change. The check also tells that a list is wrong, not which node is wrong; Section~\ref{sec:fusion} handles localization.
+
+\subsection{Peer consensus ($S$)}
+For node $j$ and the set $\mathcal{A}(t)$ of mmWave cells with valid samples,
+\begin{equation}
+z_j(t)=\frac{\bigl|\mathrm{DLY}_j(t)-\operatorname{median}_{k\in\mathcal{A}(t)\setminus\{j\}}\mathrm{DLY}_k(t)\bigr|}{s},\quad s=1.4826\,\mathrm{MAD}_{\text{global}},
+\label{eq:si}
+\end{equation}
+and $S$ is violated if $z_j(t)>\tau_S$ with $\tau_S=4$. The scale $s$ is estimated once from clean training seeds (leave-one-seed-out) and then frozen; the centre is recomputed every window without the node under test, so a single drifting node cannot move its own reference. If fewer than two peers are available, $S$ is \emph{unavailable}. The design choice under test is the reference: a self-referenced detector lets a slow drift become the new normal; a same-second peer reference does not. For downward manipulation there is a structural limit: delay cannot be negative, so with peer median $r$ a low report can only raise an alarm if $r>\tau_S s$.
+
+\subsection{Handover consistency ($H$)}
+A UE that moves from serving cell $A$ to $B\neq A$ between windows must be accompanied by a successful handover event $(A\to B)$ completed in $(t-1,t]$; we accept events up to one window before or after, because events and 1-s reports are not aligned. A move without such an event is a violation. The rule follows from the handover mechanism of our scenario. It is a scenario-specific assertion, not an architectural invariant of every O-RAN deployment. If a compromised node could also forge handover events, the check would be weakened.
+
+%% ===================================================================
+\section{Trust Annotation, Localization and Admission}
+\label{sec:fusion}
+
+\subsection{Four trust states}
+For every reporting mmWave node and window the verifier outputs one of four states (Table~\ref{tab:states}). States are not inherited: each window is judged on its own evidence, except where a rule explicitly counts consecutive windows. \emph{Rejected} refers to the report, not to the node's identity. \emph{Abstain} never counts as support: a report whose peer evidence is unavailable is not admitted under any policy (an evidence-availability gate), so an attacker cannot pass by suppressing peers or waiting for off-peak windows.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.15}
+\caption{Trust States and Enforcement Actions}
+\label{tab:states}
+\centering
+\footnotesize
+\begin{tabular}{@{}p{1.25cm}p{3.35cm}p{2.9cm}@{}}
+\toprule
+State & Meaning & Action / not to be read as\\
+\midrule
+trusted & no counterexample and sufficient evidence & allow / not ``proven true''\\
+low-trust & statistical evidence that needs corroboration & restrict / not ``falsified''\\
+rejected & hard violation, or corroborated evidence on the same node & exclude / not ``node is an attacker''\\
+abstain & required evidence unavailable & defer, never admitted / not ``trusted''\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Hierarchical rule fusion}
+A weighted score would dilute a deterministic violation with normal statistical readings, so we use a criteria-based rule hierarchy in the sense of NIST SP 800-207 \cite{nist80027}. Hard vetoes come first: a membership violation lasting $L_C$ windows yields \emph{rejected}; a handover inconsistency yields \emph{rejected} under GV and a hold under the localization designs below. Next comes statistical evidence: a peer-consensus violation alone yields \emph{low-trust}, and it is escalated only when corroborating evidence points to the same node. Unavailable evidence yields \emph{abstain}. All matching rules are evaluated and the most severe one decides, with severity ordered trusted $\prec$ abstain $\prec$ low-trust $\prec$ rejected. A first-match order would let a first-window membership violation mask a same-window rejection; the severity order removes this masking. Clean-data decisions were identical under both orders, and in the injection experiments decisions changed only in windows that combined a first membership violation with a same-window rejecting rule. Each decision records the rule that produced it.
+
+\subsection{Localization}
+A membership violation shows that the list union is wrong, not which node is wrong \cite{pasqualetti2013}. The first design, \emph{global veto} (GV), therefore withholds admission from all mmWave nodes in the window. Under GV, a node that over-reports a single UE removes almost the whole field: in the affected windows 99.9\% of the other nodes' reports changed state. We therefore localize. Over-reported identities point directly to the node that lists them. For an under-reported UE we need to know which node should have reported it. \emph{Event localization} (EL) uses the trusted handover events. \emph{Event-and-attachment localization} (EAL) also uses the record of the UE's initial attachment cell, so UEs that have not yet handed over can be attributed. A localized node loses admission from the first window. Without attribution, the nodes in scope (the ends of the UE's recent handover events and its last attributed node) are put on hold, which in practice is a one-window-late exclusion. EAL is our main hold-based design.
+
+\subsection{Admission and the available-resource view}
+Policy Enforcement maps states to the inputs of a cooperating xApp. Under \emph{strict} admission only trusted reports are used; under \emph{annotated} admission low-trust reports are also used, with an annotation. Abstain and rejected reports are never admitted. The available-resource evaluation xApp reports, every window, the share of the field still visible to the consumer: the fraction of scheduled PRB usage whose KPM is admitted, $\rho_{\mathrm{PRB}}$, and its complement $V_{\mathrm{PRB}}$, which we call visibility loss. $V_{\mathrm{PRB}}$ is not lost capacity, because excluded nodes keep scheduling.
+
+%% ===================================================================
+\section{Learned Threshold Policy and Learned Attacker}
+\label{sec:learning}
+
+\subsection{Learned threshold policy (LP)}
+A fixed rule is one public, unmoving point on the trade-off between detection and clean-data cost. We therefore let a learned policy in the Trust Assessment xApp adjust the thresholds within a pre-registered range, while the references stay fixed. Each second the policy moves $(\tau_S,\tau_H)$ by $-1$, $0$ or $+1$ grid step ($\tau_S\in[2,6]$, $\tau_H\in[2,4]$, step 0.5; 45 reachable threshold states). It also chooses a label that may only be at least as severe as the rule verdict at the chosen thresholds, which we enforce with an action mask \cite{huang2022}. The membership and handover vetoes, the abstain rule and the evidence-availability gate are never delegated to learning. The policy observes the last 10 s of residuals, peer counts, own delay level, missing-value masks and its own past actions, but not the peer median or $s$. The reward gives $+1$ for rejecting a falsified report and $+0.3$ for marking it low-trust; trusting a falsified report costs the normalized steering error of that second. Rejecting a clean report costs $5$, and a clean report earns $+0.05$ if trusted and $-0.05$ if marked low-trust. We train with MaskablePPO \cite{schulman2017,raffin2021} with three random initializations. A checkpoint qualifies only if, on a held-out validation seed, it neither rejects nor withholds trust from more clean reports than the static rule; if none qualifies, the previous qualifying defense (ultimately the static rule) is kept and not added to the strategy pool.
+
+\subsection{Defenses compared}
+We compare three defenses. The \emph{static rule} (SR) is the frozen rule verifier with EAL localization. The \emph{updated rule} (UR) starts from a simple direction rule: a trusted report becomes low-trust if the median signed log residual over the last $L$ seconds is at most $-\theta$. In each round it is re-selected from 6,795 candidates in five rule families with the same data and clean-cost limits as LP. The \emph{learned policy} (LP) is the policy above, updated each round. Both start with downward-oriented defenses, and the initial attacker pool contains only downward attacks. In Section~\ref{sec:results-decision} and in the scripted-drift check of Section~\ref{sec:results-adaptive}, UR and LP denote these starting versions, before alternating training.
+
+\subsection{Learned attacker}
+\label{sec:attacker}
+The attacker is a single KPM-tampering gNB that reports its true downlink delay multiplied by $a_t$. Each second it outputs $u_t\in[-1,1]$, and
+\begin{equation}
+a_t=\operatorname{clip}(a_{t-1}+0.05\,u_t,\ a_{\min},\ a_{\max}),
+\end{equation}
+with $[a_{\min},a_{\max}]=[0.5,1.5]$ in the main evaluation and $[0.05,2.5]$ in the range extension. It earns $+1$ when the steering decision picks its cell although that cell is not the true best, $-0.1$ when its report is marked low-trust and $-1$ when it is rejected. We also train a lure-only variant without the detection penalties. The attacker observes its own reports relative to its pre-attack level, its own multipliers, whether it was selected, and the defender's past verdicts on its own reports (the worst case). In Section~\ref{sec:results-adaptive} it also observes the previous window's peer median, which exceeds the own-history model of Section~\ref{sec:model}.
+
+\subsection{Alternating best-response training}
+\label{sec:psro}
+Following PSRO \cite{lanctot2017}, each defense family keeps a strategy pool. In each of six rounds, a learned attacker is trained (PPO) as a best response to the current defense mixture, the defense is updated against the attacker pool, payoffs are filled in on training seeds only, and a meta-solver computes the new mixtures. After the last round, for each defense's final policy we train three \emph{exploiters} from scratch ($6\times10^5$ PPO steps each, selected on training seeds); they are not added to any pool. Our main metric $E$ is the highest lure rate that any of the three exploiters achieves against a defense. It is measured on opportunity windows shared by all defenses. A defense \emph{qualifies} on a seed if both its clean false rejections and its clean non-trusted reports are no higher than SR's. We use PSRO to generate new attacker and defense situations, not to certify an equilibrium.
+
+%% ===================================================================
+\section{Evaluation Setup}
+\label{sec:setup}
+
+\textbf{Data.} We use ns-O-RAN \cite{lacava2024} in configuration~1 (3.5~GHz, 20~MHz, inter-site distance 1000~m) with 7 mmWave gNBs and one LTE eNB (EN-DC; not used by the verifier), 50 registered UEs moving at 3--10~m/s, legal inter-gNB handovers (fixed time-to-trigger) and E2 NR reports enabled. Each seed is simulated for 301~s and windows 0--299 are analysed. To obtain trustworthy delay samples we patched the simulator in three ways: RLC statistics are attributed to the cell where each event occurs and are no longer cumulative from $t=0$; RLC handover forwarding is fixed; and the valid-sample definition above is applied. Every run checks UE identities, window completeness and binary checksums; one known deviation remains (events exactly at a window boundary are sometimes counted in the ending window, 18--24 rows at one boundary in six seeds). A 12-UE dataset with the same binary is used for the scale-transfer test.
+
+\textbf{Seeds.} Eight development seeds were used for design. Eight held-out seeds were collected after the designs were frozen; each analysis on them was read once, after its decision rule had been written down, but the same seeds were reused by several analyses. In each fold, six development seeds are used for training, one for selecting defenses, and one for testing. Seeds, not windows or cells, are our statistical units, and we report per-seed ranges. Where a design was fixed after seeing development results, we say so.
+
+\textbf{Attacks.} All attacks are injected offline into copies of clean traces by code that does not read the detectors' thresholds or labels. List attacks add, delete or substitute identities. Delay attacks scale a cell's delay by a step factor or a drift of $r$\% of the mean delay per second, starting at mid-sequence.
+
+\textbf{Metrics.} For peer consensus we report \emph{lift}: the alarm rate in the attack segment minus the alarm rate on the same segment of the clean sequence. Lift is not a detection rate. For decisions we use a proxy consumer that, each window, steers a new flow to the admitted cell with the lowest reported delay. Its \emph{regret} is the true delay of the chosen cell minus the best true delay, and the \emph{lure rate} is the share of windows in which the attacker's cell is chosen while not being the true best. The replay is open loop: steering does not change load or later delays.
+
+%% ===================================================================
+\section{Results}
+\label{sec:results}
+
+\subsection{Membership conservation}
+\label{sec:results-membership}
+Table~\ref{tab:ci} summarizes the falsification tests on the development seeds. No clean window violated the check, although the data include legal handovers. Each of 16,800 single-UE insertions, 16,786 single-UE deletions and 16,679 substitutions violated it. Under a count comparison, all count-preserving substitutions would pass. A single deletion can be attempted in 149.9 of 150 windows per (seed, cell) on average, and all of them were detected. The persistence window has a price: one-window pulses, even repeated, are never escalated (8,400/8,400). With unregistered identities the node is localized directly and was never admitted; localization of deletions is treated in Section~\ref{sec:results-localization}. Two blind spots are structural. A UE that is listed by two nodes during a handover can be deleted by one of them without effect, and a node that re-lists a real UE it previously served is admitted in 92.1\% (development) and 90.7\% (held-out) of attack windows.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.15}
+\caption{Membership Check on the 50-UE Development Seeds}
+\label{tab:ci}
+\centering
+\footnotesize
+\begin{tabular}{@{}lr@{}}
+\toprule
+Test & Violations / tests\\
+\midrule
+Clean windows (8 seeds $\times$ 300) & 0 / 2,400\\
+Insert 1 unregistered UE & 16,800 / 16,800\\
+Delete 1 UE (sole mmWave listing) & 16,786 / 16,786\\
+Substitute $k$ for $k$ (identity sets) & 16,679 / 16,679\\
+Substitute $k$ for $k$ (counts only) & 0\%\\
+One-window pulse escalated to rejected & 0 / 8,400\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Peer consensus: reference ablation and direction}
+\label{sec:results-peer}
+\textbf{Reference ablation.} We fix the data, scale, threshold and attack and change only the centre: same-second peer median versus the node's own median over the previous 10~s. Both use the same statistic, so a difference cannot come from model capacity. Fig.~\ref{fig:peer} shows the lift under upward drift. At 2\%/s the peer reference reaches $+0.348$ (seed range 0.231--0.429) against $+0.006$ for the self-reference; at 8\%/s the values are $+0.743$ and $+0.036$. The clean alarm rates over the same windows are 0.079 and 0.055. The deployed $\tau_S=4$ was frozen from an earlier dataset, so its clean alarm rate lies above the 0.5--2\% band of the comparison below; these alarms only mark reports low-trust and appear as visibility loss in Section~\ref{sec:results-decision}.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig_peer_vs_self}
+\caption{Reference ablation under upward delay drift (development seeds). Lift = alarm rate in the attack segment minus that on the clean sequence. Line: mean over 56 (seed, cell) samples; band: range of the eight per-seed means. The lowest peer seed lies above the highest self-reference seed at every rate.}
+\label{fig:peer}
+\end{figure}
+
+\textbf{Direction.} Downward manipulation, the direction that lures traffic, does not raise the alarm rate. Lift is $-0.035$ for downward drift of 1\%/s, and $-0.016$ to $-0.051$ for steps of $\times0.9$ to $\times0.6$: the alarm rate falls below the clean rate. Upward steps of $\times1.2$ to $\times1.5$ give small lifts of $+0.030$ to $+0.084$. This follows from the structural limit noted in Section~\ref{sec:evidence}, and it is the gap that the direction-aware updates of Sections~\ref{sec:results-decision} and \ref{sec:results-adaptive} close.
+
+\textbf{Same-condition comparison.} To compare with learned detectors at a similar clean alarm rate, we calibrated each method to a 1\% per-window false-alarm target on training seeds (leave-one-seed-out). Table~\ref{tab:c3} lists representative methods. Every LSTM passed a training balanced-accuracy check of at least 0.80 on all 8 folds. A supervised LSTM trained on both upward and downward steps, with delay level and peer residual as inputs, has a lift of $+0.549$ at $\times0.6$; this is $+0.555$ above the two-sided peer check, and it was higher on 8/8 seeds. An LSTM trained only on amplification leads at $\times1.5$ by $+0.081$ (8/8). A one-sided downward peer check reaches $+0.078$ at $\times0.6$. The strongest LSTM uses the peer residual as an input, so it builds on the peer reference rather than replacing it. The threshold check needs no attack samples; the supervised detector detects the direction it was trained on better. Our LSTM is one supervised design, not an upper bound on supervised detection.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.15}
+\caption{Same-Condition Detector Comparison (Lift; Development Seeds)}
+\label{tab:c3}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Method & Clean FPR & $\times1.5$ & $\times0.6$ & drift$\downarrow$\\
+\midrule
+Self-reference (10 s) & 0.010 & $+0.008$ & $-0.006$ & $-0.007$\\
+Peer, two-sided & 0.010 & $+0.012$ & $-0.007$ & $-0.007$\\
+Peer, one-sided (low) & 0.011 & $-0.011$ & $+0.078$ & $+0.110$\\
+LSTM, amplification only & 0.015 & $+0.093$ & $-0.013$ & $-0.012$\\
+LSTM, both directions & 0.011 & $+0.004$ & $+0.549$ & $+0.559$\\
+\bottomrule
+\multicolumn{5}{@{}p{8.3cm}@{}}{\scriptsize Drift$\downarrow$: 1\%/s downward. Methods with test FPR outside [0.5\%, 2\%] (range check, CUSUM, uncalibrated $\tau_S=4$) are excluded from ranking and omitted here.}
+\end{tabular}
+\end{table}
+
+\subsection{Handover consistency}
+\label{sec:results-ho}
+The development seeds contain 32,959 serving-cell changes. With a tolerance of one window either way, the check raised no false violation; requiring same-window alignment produced false violations in 31 windows. Thirty windows (1.25\%) had to wait one window before a decision and were all resolved as clean. Injected teleports, which change a UE's serving cell without a handover event, were caught in 97.8\% of cases (68,421/69,971). Detection fell with the number of nearby legitimate handovers: 100\% with none, 79.4\% with six or more. Such an injection changes the reports of two nodes, so this result validates the rule rather than measuring detection of a single-node attack.
+
+\subsection{Localization and collateral loss}
+\label{sec:results-localization}
+Table~\ref{tab:loc} shows the share of \emph{other} nodes' clean reports that lose admission when one node persistently deletes UEs and chooses its targets from its own history. Moving from GV to localization removes the field-wide loss. Adding initial attachment (EL$\to$EAL) lowers the loss from 36.2\% to 24.5\% for one deleted UE. Paired by seed, EAL was lower on 8/8 development seeds for every number of deleted UEs (by 1.8--19.0 points), and windows in which all six other nodes lost admission fell from 15.9\% to 0.07\%. The gain comes from the extra trusted information as much as from the algorithm. The attacker itself was never admitted (0/8,392 attack windows).
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.15}
+\caption{Other Nodes' Clean Reports Not Admitted (\%), Persistent Deletion}
+\label{tab:loc}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+UEs deleted & 1 & 2 & 3 & 4\\
+\midrule
+EL (events only), dev. & 36.2 & 45.8 & 50.2 & 53.2\\
+EAL (events + attachment), dev. & 24.5 & 36.3 & 41.7 & 45.1\\
+EAL, held-out & 25.9 & 38.3 & 44.4 & 48.7\\
+Last-record rule (+wait), held-out & 0.11 & 0.17 & 0.24 & 0.36\\
+\bottomrule
+\multicolumn{5}{@{}p{8.3cm}@{}}{\scriptsize Under GV almost all other nodes lose admission. EL and EAL differ only in whether initial attachment is used.}
+\end{tabular}
+\end{table}
+
+\textbf{A simple rule with the same records.} The \emph{last-record} rule attributes a missing UE to the target cell of its most recent handover record, falls back to its initial attachment, and otherwise holds every node. If events arrive in the current window, it loses 0.10\% (development) and 0.11\% (held-out) of other nodes' clean reports and localizes the attacker in every attack window. If events may be up to one window late, waiting one window before deciding gives the same admissions as the immediate rule, with the same one-window publication delay as EAL. Both block the attacker; the waiting rule excludes far fewer normal reports. If the rule never waits and uses only events from earlier windows, it loses 14.1--14.8\% and, for one deleted UE, admits the attacker in 76--78\% of attack windows (7.7\% for four deleted UEs, held-out; Fig.~\ref{fig:loc}). Under EAL's own one-window premise its hold design brings no benefit; later arrivals and actual arrival times were not measured.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.9\textwidth]{fig_localization}
+\caption{Localization on held-out seeds. Left: other nodes' clean reports not admitted. Right: attack windows in which the attacker is admitted. Events are assumed to arrive at most one window late.}
+\label{fig:loc}
+\end{figure*}
+
+\subsection{From verification to a steering decision}
+\label{sec:results-decision}
+\textbf{Denominators.} Each lure rate below answers a different question, so we state its denominator. (i) Table~\ref{tab:rq3}: windows in which all admission policies make a decision (97.7\% of evaluated windows) and the attacker's cell is not the true best; this compares policies on the same windows. (ii) Fig.~\ref{fig:decision}: all fixed evaluation windows, where a window without a decision counts as not lured; a defense that decides less could therefore look safer, which is why regret is reported alongside. (iii) Table~\ref{tab:adaptive}: opportunity windows (the defense decides, at least two cells have a true delay, the attacker's cell is not the true best), intersected over all defenses and exploiters. (iv) Table~\ref{tab:external}: windows in which the given policy decides and the attacker's cell is not the true best; this table reports lure rate and exclusion only. (v) Table~\ref{tab:extlist}: tampered reports, counting the share admitted. For 1\%/s drift, SR's lure rate is 50.1\% in (i) and 41.9\% in (ii).
+
+\textbf{Static rule.} Table~\ref{tab:rq3} gives the lure rate and regret of the proxy steering decision. Without any check, a downward step of $\times0.8$ lures 6.6\% of windows, and a downward drift of 2\%/s lures 70.6\%. Strict admission with SR barely changes these numbers. On clean data, strict admission keeps 97.7\% of decisions available and leaves 90.7\% of scheduled PRB usage visible ($V_{\mathrm{PRB}}=9.3\%$), and the truly best cell is filtered out in 2.7\% of windows.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.15}
+\caption{Decision Replay with the Static Rule (Development Seeds; Seed Median)}
+\label{tab:rq3}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{Lure rate (\%)} & \multicolumn{2}{c}{Regret (ms)}\\
+Attack & none & strict & none & strict\\
+\midrule
+Step $\times0.8$ & 6.6 & 6.6 & 0.017 & 0.025\\
+Step $\times0.6$ & 16.6 & 16.4 & 0.100 & 0.122\\
+Drift 1\%/s & 50.4 & 50.1 & 2.721 & 2.723\\
+Drift 2\%/s & 70.6 & 69.8 & 4.523 & 4.524\\
+\bottomrule
+\multicolumn{5}{@{}p{8.3cm}@{}}{\scriptsize ``none'': all reports admitted; ``strict'': only trusted reports admitted. Same set of windows (97.7\% of evaluated windows).}
+\end{tabular}
+\end{table}
+
+A per-window count explains this result. In the windows that are lured without any check, the attacker's report was flagged in only 2.3--2.9\% (for example, 107 of 3,678 at 1\%/s drift), and at most 31 windows per attack were redirected. Over all opportunity windows the attacker was flagged less often (3.6--7.6\%) than the same node on clean data (11.2\%): lowering the delay made the node look \emph{more} normal, so the chain from report to decision breaks at the first step.
+
+\textbf{Direction-aware updates.} Fig.~\ref{fig:decision} compares defenses under fixed steps and drifts on the development seeds; UR and LP here are the starting versions before alternating training. At 1\%/s drift the lure rate over all windows is 43.5\% without a check, 41.9\% under SR, 5.6\% under UR, 6.2\% under a two-sided rule and 5.8\% under LP, with regrets of 2.72, 2.72, 0.26, 0.27 and 0.57~ms. SR stayed within both clean-cost limits on 8/8 seeds, UR on 7/8 and LP on 6/8 for each training seed. Weak attacks behave differently. At $\times0.6$, the defenses reduced the lure rate while regret did not fall below the no-check level on 7--8 of 8 seeds. Even excluding exactly the falsified report gave higher regret than not checking at $\times0.9$--$\times0.7$ on 8/8 seeds, because in this proxy the excluded cell is sometimes the true best. Attack gain and clean cost must therefore be reported separately.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig_decision}
+\caption{Decision protection against fixed downward attacks (development seeds, post-hoc design; UR and LP are the starting versions). Left: lure rate over all windows. Middle: regret when a decision exists (log scale). Lines: medians over eight seeds. Right: seeds within both clean-cost limits.}
+\label{fig:decision}
+\end{figure*}
+
+\subsection{Learned attackers}
+\label{sec:results-adaptive}
+\textbf{Co-training lowers the lure rate of learning attackers.} Table~\ref{tab:adaptive} and Fig.~\ref{fig:adaptive} give the exploiter lure rate $E$ (attackers with the lagged peer median, Section~\ref{sec:attacker}). On held-out seeds, updating reduced $E$ from 20.52\% (SR) to 12.44\% (LP) and 12.87\% (UR). LP qualified on none of the 8 held-out seeds (per-seed median excess 0--13 per thousand clean reports, but a few models up to 124); UR qualified on 4/8 (a few models exceeded by up to 197 non-trusted clean reports per thousand). By the criterion fixed before reading the held-out seeds, LP and UR cannot be distinguished; we did not test equivalence.
+
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.15}
+\caption{Exploiter Lure Rate $E$ (\%) and Seeds Within Both Clean-Cost Limits}
+\label{tab:adaptive}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Setting & SR & LP & UR\\
+\midrule
+Development, range $[0.5,1.5]$ & 22.17 (8/8) & 13.89 (4/8) & 13.65 (8/8)\\
+Held-out, range $[0.5,1.5]$ & 20.52 (8/8) & 12.44 (0/8) & 12.87 (4/8)\\
+12 UEs, zero adjustment & 23.50 (8/8) & 20.90 (5/8) & 20.05 (8/8)\\
+Development, range $[0.05,2.5]$ & 83.33 & 20.94 & 15.68\\
+Held-out, range $[0.05,2.5]$ & 81.81 & 15.22 & 15.60\\
+\bottomrule
+\multicolumn{4}{@{}p{8.3cm}@{}}{\scriptsize Main rows: opportunity windows shared by all defenses. Extended-range rows: each attacker's own opportunity windows. Every evaluation had 899--900 opportunity windows per seed, so the rows are comparable. Held-out: per-seed median over 8 fold models, mean over 8 seeds. Extended-range rows are exploratory; defenses were not retrained.}
+\end{tabular}
+\end{table}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig_adaptive}
+\caption{Exploiter lure rate $E$ per seed for the static rule (SR), the learned policy (LP) and the updated rule (UR). Hollow markers: the defense exceeds a clean-cost limit on that seed. Right panels: frozen 50-UE models on 12-UE data.}
+\label{fig:adaptive}
+\end{figure*}
+
+\textbf{Where the lower lure rate comes from (exploratory).} Designed after the held-out results were read, this analysis replayed the final evaluation with each generated attack sequence held fixed and counted, window by window, whether the attacker's cell would have been chosen if all reports were admitted, how its report was judged, and where the flow went (Fig.~\ref{fig:chain}). With all reports admitted, the sequences generated against LP lure in 12.2\% of held-out opportunity windows, against 20.5\% for those generated against SR; LP flagged and redirected only 6.2\% of the windows they lure, and flagged the attacker no more often than clean reports (6.2\% vs.\ 7.2\%). The reduction therefore cannot be credited entirely to detection. For UR both parts are visible: its sequences lure in 14.8\% of windows with all reports admitted, 20.0\% of those are flagged and redirected, and the flag rate under attack exceeds that on clean data (12.5\% vs.\ 7.5\%). Against non-adaptive scripted drift, LP and UR flagged and redirected 64--70\% of lured windows, and the lure rate fell from 13\% to 5\%.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig_chain}
+\caption{Per-window replay against learned attackers, with the generated attack sequences held fixed (exploratory, post hoc). (A) Windows lured if all reports were admitted. (B) Share of those flagged. (C) Flag rate under attack vs.\ clean, held-out.}
+\label{fig:chain}
+\end{figure*}
+
+\textbf{Attacker range (exploratory).} Within the same multiplier range the learned attacker was stronger than every scripted attack on 8/8 development seeds, but unconstrained scripted drift (down to $\times0.05$) lured SR in 50.74\% of opportunity windows against the learned attacker's 22.17\%. We therefore retrained only the exploiters with range $[0.05,2.5]$ against the frozen final defenses (216 exploiters), with the interpretation rule fixed in advance (SR at least 40\% means the range is the main limitation). SR reached 83.33\% (development) and 81.81\% (held-out; Fig.~\ref{fig:range}); updated defenses rose only to 15.2--20.9\% and were below SR on 8/8 seeds in both sets (held-out per-seed reduction 61.4--71.2 points; 22.5 points on one development seed where LP reached 59.55\%). The LP--UR difference was $+5.26$ points (development; $t$-interval $[-8.70,+19.22]$) and $-0.38$ points (held-out; $[-1.64,+0.89]$). Against LP and UR the exploiters also used upward multipliers, although the initial training attacks were downward only.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig_range}
+\caption{Effect of widening the attacker's multiplier range from $[0.5,1.5]$ (grey) to $[0.05,2.5]$ (red); exploratory, designed after earlier held-out results. Dots: seeds; bars: mean of 8 seeds. Dashed: best unconstrained scripted attack on SR. Defenses were not retrained.}
+\label{fig:range}
+\end{figure*}
+
+\textbf{Robustness.} Applied without any adjustment to 12-UE data, the updated defenses still lowered $E$, but by less (3--5 points below SR; Table~\ref{tab:adaptive}). UR qualified on 8/8 seeds, LP on 5/8. Changing the reward weights moved the mean $E$ by at most 0.5 points, and no setting qualified on all 8 seeds. With scale and baseline re-estimated on 12-UE data, LP had the lowest $E$ (18.65\%) but qualified on 0/8 seeds and UR on 8/8 (Fig.~\ref{fig:adaptive}, right).
+
+\subsection{External detectors in the same pipeline}
+\label{sec:results-external}
+To place our rules against existing defenses, we re-implemented three detector families and ran them on the same held-out seeds, windows and decision replay as the defenses above (training seeds 4200--4205; alarm thresholds set to a 1\% clean alarm rate on seeds 4206--4207). \emph{X-L} is a supervised LSTM over a cell's delay and its peer residual. \emph{X-A} follows Alimohammadi \emph{et al.} \cite{alimohammadi2024,alimohammadi2026}: a supervised per-UE LSTM over sequences of ten windows, trained with amplified delay and amplified throughput/PRB; a cell is flagged when the median score of its UEs exceeds the threshold. \emph{X-R} follows Rogue Cell \cite{aizikovich2025}: per-cell LSTM autoencoders whose second stage combines the cell's embedding with the mean embedding of the other cells, trained on clean data only. We added delay to the features of X-A and X-R, X-R has no RSRP input (not reported here), and its per-cell threshold replaces the maximum-F1 choice, which needs attack labels. X-L and X-A were trained with downward and upward delay attacks and therefore know the attack directions tested below; our rules were not.
+
+\textbf{Detection.} On held-out clean data the alarm rates were 1.65\% (X-L), 1.37\% (X-A) and 8.44\% (X-R); X-R's thresholds did not transfer from the calibration seeds, so we report it but do not use it for comparisons. Table~\ref{tab:tpr} gives the per-window detection rate (the alarm rate over the attacked half of each sequence, where every window is tampered) at these clean alarm rates. At a $\times0.6$ step it was 0.813 for X-A and 0.531 for X-L (lift 0.800 and 0.514), against 0.005 for the two-sided peer check calibrated to a similar clean rate (lift $-0.007$); the alarm rate of the static rule's uncalibrated peer check also fell under the attack (lift $-0.056$, clean alarm rate 9.3\%), as in Section~\ref{sec:results-decision}.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.15}
+\caption{Per-Window Detection Rate at a Calibrated Clean Alarm Rate (Held-Out Seeds, Mean)}
+\label{tab:tpr}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Method & Clean & $\times1.5$ & $\times0.6$ & drift$\downarrow$\\
+\midrule
+Peer, two-sided & 0.012 & 0.027 & 0.005 & 0.006\\
+Peer, one-sided (low) & 0.012 & 0.001 & 0.116 & 0.150\\
+X-L & 0.017 & 0.037 & 0.531 & 0.558\\
+X-A & 0.014 & 0.255 & 0.813 & 0.747\\
+\bottomrule
+\multicolumn{5}{@{}p{8.3cm}@{}}{\scriptsize Drift$\downarrow$: 1\%/s downward. Per-seed ranges of the means: $\times0.6$ X-A 0.718--0.872, X-L 0.472--0.611, two-sided peer 0.001--0.010. X-R and uncalibrated rules omitted (clean alarm rate outside 0.5--2\%). One operating point per method, not an ROC.}
+\end{tabular}
+\end{table}
+
+\textbf{Decision.} Table~\ref{tab:external} gives the lure rate and the share of other nodes' normal reports excluded. We use X-A in two ways: dropping the flagged UE records and recomputing the cell value from the remaining ones, which is our implementation of the dropping response evaluated in \cite{alimohammadi2026} (that work also offers blocking the source node and reporting to the operator), and excluding the flagged cell. With cell exclusion, X-A held the lure rate at 1.5--1.9\% for every downward attack while excluding 1.4\% of other nodes' reports; SR left the lure rate unchanged and excluded 11.3\%. By the efficiency criterion fixed before these results (lure reduction per excluded report, better on at least 6 of 8 seeds), neither SR nor the updated rule was more efficient than X-A with cell exclusion for any downward attack (0/8 seeds), nor than X-L except SR at $\times0.9$ (6/8), where neither changed the lure rate by more than 0.2 points. Against record-dropping X-A, SR was more efficient for every step attack (8/8) but not for drift (0/8). A supervised detector that knows the attack direction is therefore the stronger delay detector in our data.
+
+The same X-A with record dropping raised the lure rate (Table~\ref{tab:external}), although its lift was the highest of all detectors. On seed 4208 at $\times0.6$, it dropped 68\% of the attacked cell's records, and the median relative change of the cell value after dropping was $-8\%$ ($-36\%$ at 1\%/s drift): the records it kept lay further in the attack direction. A detection rate cannot show this; the decision-level accounting does.
+
+Placed inside the pipeline, where a flag marks a trusted report low-trust and strict admission removes it, X-A kept its protection (1.5--1.9\%) but its exclusion rose to 12.4--13.1\%, because SR's own exclusions are included. The pre-registered combination criterion (lower exclusion inside the pipeline) cannot hold by construction and was replaced after the first results by a lure comparison (lower lure rate inside the pipeline than alone on at least 6 of 8 seeds). By that rule, X-A inside the pipeline beat record-dropping X-A on 8/8 seeds for all six downward attacks; X-R reached 6/8 only at $\times0.6$ and 2\%/s drift; and X-L reached at most 4/8. Compared with the cell-exclusion use of X-A, also added after the first results, X-A inside the pipeline was lower on only 1--3 of 8 seeds. For delay attacks, the pipeline therefore adds no detection to a good supervised detector.
+
+\textbf{List attacks.} In a further test, specified after the delay results but before it was run, we applied the list attacks of Section~\ref{sec:results-order} (deletion of 1, 2 or 4 UEs, fabrication of one UE, and deletion of one UE combined with a $\times0.6$ step) to the same held-out seeds, with last-record localization. Table~\ref{tab:extlist} gives the share of tampered reports admitted. Used alone, the external detectors admitted 93.7--100\% of list-only tampered reports (X-L, X-A) and 46.4--91.3\% (X-R, whose features include the UE count); the identity and handover checks (S1) admitted none, and S1 was lower than every external detector on 8/8 seeds for every list attack. In the combined attack, X-A with cell exclusion still admitted 25.2\%, because it caught the delay part only. Placed inside the pipeline, every external detector admitted at most 0.1\% of list-tampered reports, which follows from the identity evidence by construction, and its lure rate under $\times0.8$, $\times0.6$ and 1\%/s drift was never more than one point above its stand-alone value (8/8 seeds); record-dropping X-A fell from 14.7--40.5\% to 1.6--1.9\%. The external detectors therefore miss what the identity layer sees. Under the tested conditions, combining the two kept the list protection and raised the delay lure rate by at most one point; the price is exclusion of 10.4--15.9\% of other nodes' normal reports inside the pipeline, against 0\% for S1 alone, which in turn gives no delay protection.
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.15}
+\caption{Tampered Reports Admitted (\%) Under List Attacks (Held-Out Seeds; Mean of 8 Seeds)}
+\label{tab:extlist}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Policy & Del.\,1 & Del.\,2 & Del.\,4 & Fab.\,1 & Del.\,1+$\times0.6$\\
+\midrule
+No check & 99.9 & 99.7 & 98.9 & 100.0 & 99.9\\
+S1 (identity + handover) & 0.0 & 0.0 & 0.0 & 0.0 & 0.2\\
+X-L & 98.2 & 96.4 & 93.7 & 98.3 & 44.9\\
+X-A, drop records & 99.9 & 99.6 & 98.9 & 100.0 & 88.3\\
+X-A, exclude cell & 98.6 & 98.5 & 97.2 & 98.6 & 25.2\\
+X-R$^{b}$ & 86.9 & 76.2 & 46.4 & 91.3 & 86.5\\
+Any X inside pipeline & 0.0 & 0.0 & 0.0 & 0.0 & $\le$0.1\\
+\bottomrule
+\multicolumn{6}{@{}p{8.3cm}@{}}{\scriptsize Last-record localization, decision counted after the one-window wait. Clean exclusion of other nodes' normal reports: S1 0.0\%, X-L 1.7\%, X-A (cell) 1.4\%, X-R 8.4\%; inside the pipeline 10.4\% (X-A), 10.7\% (X-L), 15.9\% (X-R). $^{b}$Clean alarm rate 8.4\%.}
+\end{tabular}
+\end{table}
+
+\begin{table}[!t]
+\renewcommand{\arraystretch}{1.15}
+\caption{External Detectors in the Same Decision Replay (Held-Out Seeds; Mean of 8 Seeds)}
+\label{tab:external}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+& \multicolumn{4}{c}{Lure rate (\%)} & Excl.\\
+Policy & $\times0.8$ & $\times0.6$ & 1\%/s & 2\%/s & (\%)\\
+\midrule
+No check & 5.8 & 14.8 & 49.7 & 69.8 & 0.0\\
+SR & 5.7 & 14.6 & 49.3 & 69.4 & 11.3\\
+UR (final) & 7.3 & 11.9 & 6.1 & 3.6 & 10.9\\
+LP (final) & 7.1 & 11.8 & 11.5 & 11.5 & 11.2\\
+X-L & 4.0 & 4.8 & 1.8 & 1.3 & 1.7\\
+X-A, drop records & 14.7 & 27.6 & 40.5 & 50.1 & 0.0$^{a}$\\
+X-A, exclude cell & 1.6 & 1.8 & 1.9 & 1.5 & 1.4\\
+X-A inside pipeline & 1.6 & 1.9 & 1.9 & 1.5 & 12.4\\
+X-R$^{b}$ & 6.3 & 14.9 & 34.3 & 43.4 & 8.4\\
+\bottomrule
+\multicolumn{6}{@{}p{8.3cm}@{}}{\scriptsize Lure rate: windows in which the policy decides and the attacker's cell is not the true best. Excl.: other nodes' normal reports not admitted on clean data. UR and LP: final co-trained versions (one model per seed; on one seed LP's final version is SR). $^{a}$1.0\% of other nodes' UE records dropped. $^{b}$Clean alarm rate 8.4\%, outside the comparable range.}
+\end{tabular}
+\end{table}
+
+\subsection{Deployment order}
+\label{sec:results-order}
+To test the deployment order suggested by these results, we added the defenses in stages on the held-out seeds, with last-record localization and scripted attackers: S0, no check; S1, identity and handover evidence only; S2, adding peer consensus with the static rule; S3, adding the direction rule (UR, starting version); S4, the co-trained UR. A control, Q1, uses the statistical evidence of S3 without the identity evidence. We measure admitted tampered reports (list attacks), lure rate (delay attacks) and other nodes' excluded normal reports (clean data).
+
+S1 reduced admitted tampered reports under deletion of 1, 2 or 4 UEs and fabrication of one UE from 98.4--100\% to 0 on all seeds, without excluding any other node's normal report. (This test counts the decision published after the wait; Section~\ref{sec:results-localization} reported 0.11\% under its own accounting.) Its cost is waiting: 2.3\% of clean decisions and 87--100\% of decisions under list attacks were published one window later. Q1 admitted 85--96\% of the same tampered reports. S1 did nothing against delay attacks. S2 excluded 9.3\% of other nodes' normal reports while changing the mean protection over nine attacks by less than 0.001. S3 cut the 1\%/s drift lure rate from 49.4\% to 7.1\% but raised it for $\times0.8$ (5.8\% to 8.1\%) and $\times1.5$ (0.1\% to 2.9\%), with 12.5\% exclusion; S4 reached 6.2\% on drift with 8.7\% exclusion. Of the three conditions fixed in advance, ``every added stage helps on at least 6 of 8 seeds'' failed (for example, S2 on $\times1.5$: 3/8), ``the identity-first path never excludes more than the statistics-first path'' held on 8/8 seeds, and ``S1 gives the most protection per excluded report'' held strictly on 5/8 seeds, because stages that add no exclusion tie at infinity. Under a tie rule written afterwards, which ranks stages with no added exclusion by their protection, it held on 8/8.
+
+\subsection{Guarantees under learning and cost}
+\label{sec:results-guarantees}
+\textbf{Rule bound.} Because every learned action passes through the rule shield, a property that holds for every reachable threshold state and action holds for any trained policy. We checked four properties exhaustively on development data (clean, drift, $\times0.6$): 352,779 (node, window) pairs, 333,847,917 (threshold state, action) combinations. (S1) A hard veto always yields rejected. (S2) Unavailable evidence is never admitted. (S3) The verdict is never less severe than the rule verdict at the loosest thresholds ($\tau_S=6$, $\tau_H=4$). (S4) Thresholds change by at most one step per second. All four had zero counterexamples; hard vetoes and unavailable evidence did not occur in these data, so S1 and S2 were checked only as program structure. S3 allows LP to be looser than SR, because SR's thresholds lie inside the range rather than at its loose end; the shield therefore bounds LP by the loosest rule, not by SR. The clean-cost limit is a selection condition on a validation seed, not a guarantee.
+
+\textbf{Computation.} We timed all defenses and external detectors on one core of an Intel Xeon Silver 4110 (held-out replay, all cells of a window, median of five repetitions, three runs). At the 99th percentile the rule verifier with admission needs 7.21--7.72~ms per 1-s window, with UR's decision 14.06--14.97~ms and with LP's 18.71--19.75~ms (about 2\% of the reporting period). On the same core X-L needs 3.55--3.69~ms, X-A 11.72--12.08~ms and X-R 28.53--32.62~ms; their streaming versions reproduced the batch flags exactly. These numbers exclude E2SM-KPM decoding, transport and the data layer. We also fed real E2 reports from OpenAirInterface and FlexRIC (1 CU, 2 DUs, 1 UE) through the rule pipeline \cite{schmidt2021}. All 339 reports were processed (missing fields as unknown; 99th percentile 0.143~ms), but with two cells peer evidence was never available, so the trusted path was not exercised.
+
+%% ===================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\textbf{Q1: how to detect.} References that the reporting node cannot set alone detect what self-referenced checks cannot. The identity comparison with the trusted connection list is threshold-free and flagged every tested insertion, deletion and substitution without a clean violation. The same-second peer reference detected upward drift that a node's own history absorbs. Neither sees downward delay manipulation or re-listing of a previously served UE. Where attack samples exist, a supervised detector fills the downward gap: a per-UE detector that knew the attack direction gave the lowest lure rate at the lowest exclusion. Conversely, the external KPI detectors admitted almost every list-falsified report that the identity check blocked. The two kinds of evidence see different attacks.
+
+\textbf{Q2: how methods can be combined.} The references fail in different places, so combining them widens coverage; the structure of the fusion keeps their verdicts from masking each other. The severity order lets no rule mask a more severe one. Localization turns a field-wide veto into a per-node decision, and its cost depends mostly on how the missing UE is attributed: 0.11\% of the other nodes' normal reports for the last-record rule against about 25\% for the hold design, both under the one-window premise. The rule shield keeps hard vetoes and the availability gate with the rules for any trained policy. These are properties of the decision logic. Whether a combination improves the decision is measured, not guaranteed: adding the static peer layer (S2) excluded 9.3\% of other nodes' normal reports for almost no protection, and the direction rule (S3) raised the lure rate at $\times0.8$ and $\times1.5$ (Section~\ref{sec:results-order}). Inside the pipeline, external detectors kept their delay protection and gained the list protection on 8/8 seeds, but inherited the static rule's exclusions (12.4\% with EAL and 10.4\% with last-record localization, instead of 1.4\% for X-A); our ablations suggest that pairing a supervised delay detector with the identity layer alone could avoid that cost, but we did not evaluate that configuration.
+
+\textbf{Q3: what it costs.} Detection, admission and decision quality do not move together. For weak attacks, removing exactly the falsified report increased regret, because the removed cell was sometimes the best one; an admission step can hurt the decision it protects. Reporting lure rate, regret and excluded normal reports on the same windows is therefore part of the process, not an afterthought. Against learning attackers, co-training lowered the held-out lure rate from 20.5\% to 12.4--12.9\%, but neither updated defense met both clean-cost limits on all held-out seeds (LP 0/8, UR 4/8), so the cost limits, not detection, bound further gains. The learned policy showed no advantage over the updated rule, and part of its lower lure rate comes from attack sequences that lure less even when all reports are admitted; reinforcement learning thus contributes most as the attacker generator that keeps testing the defense. The same accounting exposed a harm that detection metrics hide: the per-UE detector with the highest lift nearly doubled the lure rate when it dropped flagged records. Computation is not the binding cost (7.2--7.7~ms per window).
+
+\textbf{Why a process rather than one detector.} An operator could deploy a supervised delay detector together with an identity check, and our ablations suggest that such a pairing would give the lowest delay lures at low exclusion (Section~\ref{sec:results-external}). We did not run it as a configuration, so it is a candidate for deployment rather than a measured result. Such a pairing is a configuration of the pipeline, and the comparison that reveals it, measuring every configuration by its downstream decision and its loss of normal reports on the same windows, is what this paper contributes. Without it, the detector with the highest lift would have been deployed with a response that nearly doubled the lure rate. The process evaluates combinations; it does not search for the best one.
+
+\textbf{Using the results.} The staged test supports one step of a deployment order and not the rest. Under trusted attribution records that arrive at most one window late, and when a one-window wait is acceptable, the identity and handover checks with last-record localization are a candidate first layer: they blocked every tested list attack while excluding no other node's normal report in that test, and no statistical check replaced them. S1 contains both identity and handover evidence, and whether it gives the most protection per excluded report depends on how ties are counted (5/8 strictly, 8/8 under a tie rule written afterwards). The later stages do not each pay off: the static peer rule added exclusion without decision gain, and a direction rule helped against drift and hurt against weak and upward steps; they should be chosen per threat and tested by learned attackers before deployment.
+
+\section{Threats to Validity}
+\label{sec:validity}
+
+\textbf{Premises.} The identity check and localization rely on a trusted list of connected UEs, handover events and attachment records that current E2 does not deliver, arriving at most one window late. We used the registered population as the connected list and read the other inputs from the simulator. In all analysed windows of all 24 seeds the simulated connected lists equalled the registered population, so the substitution changed no count; this supports it only in scenarios where every registered UE stays connected, and a deployment needs a trusted interface to the connection state of the core network or CU-CP. Without any trusted connection state, only unregistered identities remain detectable: on the held-out seeds 98.9--99.9\% of reports with deleted UEs were then admitted. A standalone deployment was not simulated. A node that forges handover completions would weaken the handover check.
+
+\textbf{Attacker information.} The learned attackers also saw the previous window's peer median, beyond the own-history threat model; they are lower bounds on attack strength, not worst cases.
+
+\textbf{Design process.} Several designs were fixed after earlier results had been seen: the severity order (after the first-match order had been evaluated on an earlier dataset), EL and EAL (after GV), and the direction-aware comparison of Fig.~\ref{fig:decision}. The per-window replay and the wider-range test were designed after earlier held-out results and are exploratory. Shaded bands in the figures are seed ranges, not confidence intervals.
+
+\textbf{External baselines.} X-A and X-R are re-implementations adapted to our data (delay added as a feature, no RSRP, thresholds at a 1\% clean alarm rate instead of maximum F1), not the authors' code. X-L and X-A were trained with the attack directions they were tested on. X-R's thresholds did not transfer to the held-out seeds (8.4\% clean alarm rate). The external detectors were not tested against learned attackers, and the list-attack test was specified after the delay results. The computation runs started at a one-minute load average of 0.16 rather than below the planned 0.1.
+
+\textbf{Held-out reuse.} The held-out seeds 4208--4215 have now been read by many analyses, including the external comparison and the staged test, and cannot all be treated as an independent confirmation. A second held-out set (4216--4223) is being collected for the final evaluation of the co-trained defenses [TBD]; it will confirm only the claims included in that frozen evaluation, not the external comparison or the staged test.
+
+\textbf{Scope of the simulation.} All results come from one ns-O-RAN scenario with offline replay and a proxy steering decision without load feedback. PRB values are not themselves verified, and throughput-only falsification is outside our coverage, because RLC statistics give no physical constraint on throughput.
+
+\textbf{Three checks added after the main results.} We specified and ran three further tests on the held-out seeds (and, for density, on a 12-UE dataset) before reading their results; all internal checks passed. \emph{Low density:} with 12 UEs, peer evidence was missing for 0.2\% (0--0.4\%) of (node, window) pairs, against 0 with 50 UEs, and 96.2\% of windows kept a steerable cell. The cost at low density is false alarms, not missing evidence: 27.1\% of decisions were low-trust (50 UEs: 7.5\% development, 9.1\% held-out), because the scale of the peer test was frozen on 50 UEs. \emph{Recovery:} for attack segments of 10 and 30 windows, every trust state had recovered within 60 windows after the attack ended, with a median recovery delay of 0 windows, but the delay attacks went undetected in 20--75\% of segments, so recovery says little about them; other nodes' collateral exclusions lasted up to 10 windows under the learned rule and 0 under the static rule. \emph{Collusion:} when $m=1$--4 of the 7 mmWave cells shifted their delays together by $\times0.6$, the lure rate rose almost linearly with $m$ (static rule 14.8\%, 27.2\%, 37.6\%, 46.3\%; learned rule 12.0\%, 22.1\%, 30.6\%, 37.9\%) against 0.1--0.4\% and 2.2--8.8\% on clean data with the same cells, because the peer test flagged only 2--5\% of the colluders' reports even at $m=1$. There is thus no collusion threshold to report: the downward blind spot is enlarged by every added colluder, and at $\times1.5$ the lure rate stayed at or below 2.0\%. The exclusion of other nodes' normal reports did not change materially.
+
+\textbf{Not evaluated.} The following parts of the pipeline were not executed on the 50-UE data: escalation of persistent peer violations; benign common-mode disturbances; threshold sensitivity and calibration-time poisoning; a per-UE absence check for the handover reference (only 2 evaluable UE-windows); leakage when tokens are linked to trust states; the supervised and autoencoder detectors against attackers that adapt to them; and the staged deployment against learned attackers.
+
+%% ===================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+We followed in-range KPM falsification from detection to the steering decision, using a zero-trust pipeline of four xApps as the method, and answered three questions along the way: how to verify reports, how to compose rule-based, statistical and learned defenses, and what each admission decision costs. In a 50-UE ns-O-RAN non-public network, references the node cannot set alone detected every tested identity falsification and upward drift that self-referenced checks miss; severity-ordered fusion, localization and a rule shield keep the stricter verdict when these methods are combined, cutting the other nodes' excluded normal reports to at most 0.11\% under the one-window premise and keeping learned threshold actions within the loosest rule; and decision-level accounting showed where detection does and does not improve the steering choice. Co-training with reinforcement-learning attackers lowered the held-out lure rate from 20.5\% to 12.4--12.9\%. Measured in the same pipeline, a supervised per-UE detector protected better against the delay attacks it was trained on but missed list falsification, which the identity and handover checks blocked under trusted, at most one-window-late attribution records, and it harmed the steering choice when it dropped records; the rule verifier needed 7.2--7.7~ms per window. Future work should measure the delivery and timing of the trusted inputs, close the downward and re-listing gaps, and use the admitted view for allocation decisions.
+
+%% ===================================================================
+\section*{Code and Data Availability}
+% [DECISION] Confirm what can be released and add the repository link before submission.
+The simulator patches (cell attribution and per-window reset of RLC statistics, RLC handover forwarding, valid delay samples), the attack-injection code, the verification pipeline, the training and evaluation scripts, and the seed lists will be released at [URL]. Each released result is produced by a script whose built-in consistency checks are listed with it.
+
+\section*{Acknowledgment}
+[TBD]
+
+\begin{thebibliography}{99}
+
+\bibitem{oran_kpm}
+O-RAN Alliance, ``E2 service model (E2SM) KPM,'' O-RAN.WG3.TS.E2SM-KPM-R005-v08.00, 2026.
+
+\bibitem{oran_e2gap}
+ETSI, ``E2 interface: General aspects and principles,'' ETSI TS 104 038 V4.1.0 (O-RAN.WG3.E2GAP-R003-v04.01), Oct. 2024.
+
+\bibitem{ts33501}
+3GPP, ``Security architecture and procedures for 5G system,'' TS 33.501 V20.2.0, Jun. 2026.
+
+\bibitem{janzen2024}
+L.~Janzen, L.~Becker, C.~Wiesen{\"a}cker, and M.~Hollick, ``Oh no, my RAN! Breaking into an O-RAN 5G indoor base station,'' in \emph{Proc. 18th USENIX WOOT Conf. Offensive Technologies}, 2024, pp.~101--115.
+
+\bibitem{nist80027}
+S.~Rose, O.~Borchert, S.~Mitchell, and S.~Connelly, ``Zero trust architecture,'' NIST SP 800-207, 2020.
+
+\bibitem{oran_srcs}
+O-RAN Alliance, ``Security requirements and controls specifications,'' O-RAN.WG11.TS.SRCS.0-R005-v16.00, 2026.
+
+\bibitem{alimohammadi2024}
+H.~Alimohammadi \emph{et al.}, ``KPI poisoning: An attack in Open RAN near real-time control loop,'' in \emph{Proc. IEEE FNWF}, 2024, pp.~712--718.
+
+\bibitem{alimohammadi2026}
+H.~Alimohammadi, S.~Mayhoub, S.~Chatzimiltis, M.~Shojafar, and M.~N.~M. Bhutta, ``Toward a multi-layer defence framework for securing near-real-time operations in Open RAN,'' \emph{IEEE Open J. Commun. Soc.}, vol.~7, pp.~480--497, 2026, doi: 10.1109/OJCOMS.2025.3650736.
+
+\bibitem{aizikovich2025}
+E.~Aizikovich, D.~Mimran, E.~Grolman, Y.~Elovici, and A.~Shabtai, ``Rogue Cell: Adversarial attack and defense in untrusted O-RAN setup exploiting the traffic steering xApp,'' arXiv:2505.01816, 2025.
+
+\bibitem{suarezvarela2025}
+J.~Su\'arez-Varela and A.~Lutu, ``Uncovering issues in the radio access network by looking at the neighbors,'' in \emph{Proc. IEEE Int. Conf. Mach. Learn. Commun. Netw. (ICMLCN)}, 2025, arXiv:2504.14686.
+
+\bibitem{barker2027}
+R.~Barker \emph{et al.}, ``Verifying feedback before scheduling: Zero-trust link adaptation under adversarial CSI,'' in \emph{Proc. IEEE INFOCOM}, 2027, to appear, arXiv:2612.17018.
+
+\bibitem{oran_xapptr}
+O-RAN Alliance, ``Study on security for near real time RIC and xApps,'' O-RAN.WG11.TR.Security-Near-RT-RIC-xApps.0-R005-v07.00, Nov. 2025.
+
+\bibitem{oran_zta}
+O-RAN Alliance, ``Study on zero trust architecture for O-RAN,'' O-RAN.WG11.TR.ZTA-R005-v06.00, 2026.
+
+\bibitem{hashemeiza2025}
+M.~Hashem Eiza, B.~Akwirry, A.~Raschella, M.~Mackay, and M.~K. Maheshwari, ``A hybrid zero trust deployment model for securing O-RAN architecture in 6G networks,'' \emph{Future Internet}, vol.~17, no.~8, p.~372, 2025.
+
+\bibitem{ramezanpour2022}
+K.~Ramezanpour and J.~Jagannath, ``Intelligent zero trust architecture for 5G/6G networks: Principles, challenges, and the role of machine learning in the context of O-RAN,'' \emph{Comput. Netw.}, vol.~217, Art. no.~109358, Nov. 2022, doi: 10.1016/j.comnet.2022.109358.
+
+\bibitem{hung2024}
+C.-F. Hung, Y.-R. Chen, C.-H. Tseng, and S.-M. Cheng, ``Security threats to xApps access control and E2 interface in O-RAN,'' \emph{IEEE Open J. Commun. Soc.}, 2024, doi: 10.1109/OJCOMS.2024.3364840.
+
+\bibitem{hung2025}
+C.-F. Hung, C.-H. Tseng, and S.-M. Cheng, ``Anomaly detection for mitigating xApp and E2 interface threats in O-RAN near-RT RIC,'' \emph{IEEE Open J. Commun. Soc.}, vol.~6, 2025, doi: 10.1109/OJCOMS.2025.3546760.
+
+\bibitem{yu2025}
+H.~Yu, M.~M. Al~Barat, Y.~Xiao, Y.~T. Hou, and W.~Lou, ``Closing the visibility gap: A monitoring framework for verifiable Open RAN operations,'' arXiv:2509.03000, 2025.
+
+\bibitem{yang2026}
+T.~Yang, A.~Ranjbar, G.~Tan, and S.~R. Hussain, ``Invariant-guided logical testing of Open RAN controllers,'' in \emph{Proc. 35th USENIX Security Symp.}, 2026.
+
+\bibitem{bradley1998}
+K.~A. Bradley, S.~Cheung, N.~Puketza, B.~Mukherjee, and R.~A. Olsson, ``Detecting disruptive routers: A distributed network monitoring approach,'' \emph{IEEE Netw.}, vol.~12, no.~5, pp.~50--60, 1998.
+
+\bibitem{hughes2000}
+J.~Hughes, T.~Aura, and M.~Bishop, ``Using conservation of flow as a security mechanism in network protocols,'' in \emph{Proc. IEEE Symp. Security and Privacy}, 2000, pp.~132--141.
+
+\bibitem{liu2007}
+F.~Liu, X.~Cheng, and D.~Chen, ``Insider attacker detection in wireless sensor networks,'' in \emph{Proc. IEEE INFOCOM}, 2007, pp.~1937--1945.
+
+\bibitem{asghar2017}
+M.~Asghar \emph{et al.}, ``Cell degradation detection based on an inter-cell approach,'' \emph{Int. J. Digit. Content Technol. Appl.}, vol.~11, no.~1, pp.~25--33, 2017.
+
+\bibitem{leinmuller2006}
+T.~Leinm{\"u}ller, E.~Schoch, and F.~Kargl, ``Position verification approaches for vehicular ad hoc networks,'' \emph{IEEE Wireless Commun.}, vol.~13, no.~5, pp.~16--21, 2006.
+
+\bibitem{vanderheijden2018}
+R.~W. van~der Heijden, T.~Lukaseder, and F.~Kargl, ``VeReMi: A dataset for comparable evaluation of misbehavior detection in VANETs,'' in \emph{Proc. SecureComm}, 2018.
+
+\bibitem{liu2009}
+Y.~Liu, P.~Ning, and M.~K. Reiter, ``False data injection attacks against state estimation in electric power grids,'' in \emph{Proc. 16th ACM CCS}, 2009, pp.~21--32.
+
+\bibitem{xiao2026}
+C.~Xiao and Y.~Weng, ``Limits of residual-based detection for physically consistent false data injection,'' arXiv:2602.10162, 2026.
+
+\bibitem{lanctot2017}
+M.~Lanctot \emph{et al.}, ``A unified game-theoretic approach to multiagent reinforcement learning,'' in \emph{Proc. NeurIPS}, 2017.
+
+\bibitem{eghtesad2026}
+T.~Eghtesad, Y.~Vorobeychik, and A.~Laszka, ``Adversarial reinforcement learning for detecting false data injection attacks in vehicular routing,'' arXiv:2603.11433, 2026.
+
+\bibitem{chen2024}
+K.~Chen, T.~Nguyen, A.~Sahu, and M.~Hassanaly, ``Adversarial multi-agent reinforcement learning for proactive false data injection detection,'' arXiv:2411.12130, 2024.
+
+\bibitem{alshiekh2018}
+M.~Alshiekh, R.~Bloem, R.~Ehlers, B.~K{\"o}nighofer, S.~Niekum, and U.~Topcu, ``Safe reinforcement learning via shielding,'' in \emph{Proc. AAAI}, 2018, pp.~2669--2678.
+
+\bibitem{arp2022}
+D.~Arp \emph{et al.}, ``Dos and don'ts of machine learning in computer security,'' in \emph{Proc. 31st USENIX Security Symp.}, 2022.
+
+\bibitem{abdalla2024}
+A.~S. Abdalla, J.~Moore, N.~Adhikari, and V.~Marojevic, ``ZTRAN: Prototyping zero trust security xApps for Open Radio Access Network deployments,'' \emph{IEEE Wireless Commun.}, vol.~31, no.~2, pp.~66--73, Apr. 2024.
+
+\bibitem{pasqualetti2013}
+F.~Pasqualetti, F.~D{\"o}rfler, and F.~Bullo, ``Attack detection and identification in cyber-physical systems,'' \emph{IEEE Trans. Autom. Control}, vol.~58, no.~11, pp.~2715--2729, 2013.
+
+\bibitem{tramer2020}
+F.~Tram{\`e}r, N.~Carlini, W.~Brendel, and A.~Madry, ``On adaptive attacks to adversarial example defenses,'' in \emph{Proc. NeurIPS}, 2020.
+
+\bibitem{gleave2020}
+A.~Gleave, M.~Dennis, C.~Wild, N.~Kant, S.~Levine, and S.~Russell, ``Adversarial policies: Attacking deep reinforcement learning,'' in \emph{Proc. ICLR}, 2020.
+
+\bibitem{henderson2018}
+P.~Henderson, R.~Islam, P.~Bachman, J.~Pineau, D.~Precup, and D.~Meger, ``Deep reinforcement learning that matters,'' in \emph{Proc. AAAI}, 2018.
+
+\bibitem{agarwal2021}
+R.~Agarwal, M.~Schwarzer, P.~S. Castro, A.~Courville, and M.~G. Bellemare, ``Deep reinforcement learning at the edge of the statistical precipice,'' in \emph{Proc. NeurIPS}, 2021.
+
+\bibitem{rfc6749}
+D.~Hardt, Ed., ``The OAuth 2.0 authorization framework,'' IETF RFC 6749, 2012.
+
+\bibitem{ts28552}
+3GPP, ``Management and orchestration; 5G performance measurements,'' TS 28.552 V20.4.0, Sep. 2026.
+
+\bibitem{lamport1977}
+L.~Lamport, ``Proving the correctness of multiprocess programs,'' \emph{IEEE Trans. Softw. Eng.}, vol.~SE-3, no.~2, pp.~125--143, 1977.
+
+\bibitem{alpern1985}
+B.~Alpern and F.~B. Schneider, ``Defining liveness,'' \emph{Inf. Process. Lett.}, vol.~21, no.~4, pp.~181--185, 1985.
+
+\bibitem{huang2022}
+S.~Huang and S.~Onta{\~n}{\'o}n, ``A closer look at invalid action masking in policy gradient algorithms,'' in \emph{Proc. FLAIRS-35}, 2022.
+
+\bibitem{schulman2017}
+J.~Schulman, F.~Wolski, P.~Dhariwal, A.~Radford, and O.~Klimov, ``Proximal policy optimization algorithms,'' arXiv:1707.06347, 2017.
+
+\bibitem{raffin2021}
+A.~Raffin \emph{et al.}, ``Stable-Baselines3: Reliable reinforcement learning implementations,'' \emph{J. Mach. Learn. Res.}, vol.~22, no.~268, pp.~1--8, 2021.
+
+\bibitem{lacava2024}
+A.~Lacava \emph{et al.}, ``Programmable and customized intelligence for traffic steering in 5G networks using Open RAN architectures,'' \emph{IEEE Trans. Mobile Comput.}, vol.~23, no.~4, pp.~2882--2897, 2024.
+
+\bibitem{schmidt2021}
+R.~Schmidt, M.~Irazabal, and N.~Nikaein, ``FlexRIC: An SDK for next-generation SD-RANs,'' in \emph{Proc. ACM CoNEXT}, 2021.
+
+\end{thebibliography}
+
+% [DECISION] Biographies: OJCOMS requires author biographies; placeholders below.
+\begin{IEEEbiographynophoto}{First Author}
+[Biography to be added.]
+\end{IEEEbiographynophoto}
+
+\begin{IEEEbiographynophoto}{Second Author}
+[Biography to be added.]
+\end{IEEEbiographynophoto}
+
+\begin{IEEEbiographynophoto}{Third Author}
+[Biography to be added.]
+\end{IEEEbiographynophoto}
+
+\end{document}

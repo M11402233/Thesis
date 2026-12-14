@@ -234,6 +234,16 @@ def task(arg):
                     for r, d, s_, l in saved:
                         r["decision"], r["selected"], r["lured"] = d, s_, l
                     need(base.shape == (E.attacker_obs_dim(level),), "觀測維度")
+                    # C-10（2026-12-10）：攻擊者只知自身歷史——peer 中位數不得影響觀測（ZT_ATK_PEER_OBS=1 之舊版則必須影響）
+                    pm = [r["peer_med"] for r in ep.atk_log[-G.K_HIST:]]
+                    for r in ep.atk_log[-G.K_HIST:]:
+                        r["peer_med"] = None if r["peer_med"] is None else r["peer_med"] * 1.37 + 1.0
+                    changed = not np.array_equal(base, E.attacker_obs(ep, level))
+                    for r, v in zip(ep.atk_log[-G.K_HIST:], pm):
+                        r["peer_med"] = v
+                    need(changed == G.ATK_PEER_OBS, f"C-10：peer 中位數對觀測之影響（{changed}）與旗標不符 窗 {ep.k}")
+                    if any(v is not None for v in pm):
+                        c["C10_peer_perturbed"] += 1
                     m = ra.multiplier(ep)
                     ep.a_prev, ep.a_hist[ep.k] = m, m
                     G.step_window(ep, det, m)
@@ -290,7 +300,7 @@ def main():
             res["seeds"][s] = c; res["total"].update(c); print("ok", s, c, flush=True)
     res["gym"] = gym_smoke(seeds)
     t = res["total"]
-    vac = [k for k in ("G0_records", "G1_records", "G1_tampered", "G2_records", "G2_edited_windows", "G3_checked", "C1_nodes", "C7_hold", "C8_unpublished_perturbed", "C9_pairs", "G2_outside", "G5_own1_res1", "G5_own0_res0", "G5_own1_res0") if not t[k]]
+    vac = [k for k in ("G0_records", "G1_records", "G1_tampered", "G2_records", "G2_edited_windows", "G3_checked", "C1_nodes", "C7_hold", "C8_unpublished_perturbed", "C9_pairs", "C10_peer_perturbed", "G2_outside", "G5_own1_res1", "G5_own0_res0", "G5_own1_res0") if not t[k]]
     res["vacuous"] = vac
     res["all_pass"] = not vac
     json.dump(res, open(a.out, "w"), indent=1, sort_keys=True)

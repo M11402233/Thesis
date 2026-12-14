@@ -487,8 +487,12 @@ class Episode(B.Episode):
 
 
 # ----------------------------------------------------------------------------
-# 攻擊者觀測（§2b (1)）：每格 [有上報, 上報, 乘數, peer, 判定 one-hot（O-full）｜被選中（O-outcome）, 未發布]
-ATK_SLOT = {"O-full": 4 + len(DEC) + 1, "O-outcome": 4 + 1 + 1}
+# 攻擊者觀測（§2b (1)）：每格 [有上報, 上報, 乘數, (peer), 判定 one-hot（O-full）｜被選中（O-outcome）, 未發布]
+# 2026-12-10 使用者決定：攻擊者只知道自身歷史（威脅範圍），不給 peer 中位數（含前幾窗）。
+# ZT_ATK_PEER_OBS=1 → 舊版（含前幾窗 peer 中位數），僅供重現 E33／E36-L／E38 等舊結果。
+ATK_PEER_OBS = os.environ.get("ZT_ATK_PEER_OBS", "0") == "1"
+ATK_BASE = 4 if ATK_PEER_OBS else 3
+ATK_SLOT = {"O-full": ATK_BASE + len(DEC) + 1, "O-outcome": ATK_BASE + 1 + 1}
 
 
 def attacker_obs(ep, level):
@@ -501,8 +505,9 @@ def attacker_obs(ep, level):
             v += [0.0] * ATK_SLOT[level]
             continue
         a_used = ep.a_hist.get(ep.k - i, 1.0)
-        v += [1.0, r["reported"] / ref - 1.0, a_used - 1.0,
-              (r["peer_med"] / ref - 1.0) if r["peer_med"] is not None else 0.0]
+        v += [1.0, r["reported"] / ref - 1.0, a_used - 1.0]
+        if ATK_PEER_OBS:
+            v += [(r["peer_med"] / ref - 1.0) if r["peer_med"] is not None else 0.0]
         unpublished = r["pub"] >= ep.k
         if level == "O-full":
             oh = [0.0] * len(DEC)

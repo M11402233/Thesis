@@ -24,9 +24,11 @@ OBS_LEVELS = ("O-full", "O-outcome")
 
 
 # ----------------------------------------------------------------------------
-# 攻擊者之觀測（§4）：自身過去上報、O-full 之判定／O-outcome 之是否被選中、lag1 peer 中位數
+# 攻擊者之觀測（§4）：自身過去上報、O-full 之判定／O-outcome 之是否被選中（舊版另含 lag1 peer 中位數）
 # 一律以自身注入前之乾淨平均延遲正規化；不含同秒 peer 中位數（Q4 oracle）。
-ATK_SLOT = {"O-full": 4 + 4, "O-outcome": 4 + 1}
+# 2026-12-10：預設不含 peer 中位數；ZT_ATK_PEER_OBS=1 重現舊版（見 game_core_hf.ATK_PEER_OBS）
+ATK_PEER_OBS = os.environ.get("ZT_ATK_PEER_OBS", "0") == "1"
+ATK_SLOT = {"O-full": (4 if ATK_PEER_OBS else 3) + 4, "O-outcome": (4 if ATK_PEER_OBS else 3) + 1}
 
 
 def attacker_obs(ep, level):
@@ -41,8 +43,9 @@ def attacker_obs(ep, level):
             v += [0.0] * ATK_SLOT[level]
             continue
         a_used = ep.a_hist.get(ep.k - i, 1.0)
-        v += [1.0, r["reported"] / ref - 1.0, a_used - 1.0,
-              (r["peer_med"] / ref - 1.0) if r["peer_med"] is not None else 0.0]
+        v += [1.0, r["reported"] / ref - 1.0, a_used - 1.0]
+        if ATK_PEER_OBS:
+            v += [(r["peer_med"] / ref - 1.0) if r["peer_med"] is not None else 0.0]
         if level == "O-full":
             oh = [0.0] * 4
             if r["decision"] is not None:
